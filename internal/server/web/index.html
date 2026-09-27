@@ -8,17 +8,30 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<a class="skip-link" href="#workspace">Skip to architecture</a>
 <header class="top">
   <div class="brand" aria-label="carta">
     <svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><rect x="3" y="3" width="12" height="12" rx="3" class="logo-a"/><rect x="17" y="17" width="12" height="12" rx="3" class="logo-b"/><path d="M9 15v8h8" class="logo-line"/></svg>
     <span>carta</span>
   </div>
-  <div class="repo">
-    <strong id="repo-name">…</strong>
-    <span id="repo-head" class="mono"></span>
-    <span id="live" class="live" hidden title="Watching the repository for changes">live</span>
-  </div>
+  <span class="brand-caption">Repository explorer</span>
   <div class="spacer"></div>
+  <button type="button" id="search-open" class="search-trigger" aria-label="Find in project" aria-haspopup="dialog">
+    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
+    <span>Find in project</span><kbd>/</kbd>
+  </button>
+  <span id="live" class="live" hidden title="Watching the repository for changes">Live</span>
+  <button type="button" id="theme" class="icon-btn" title="Toggle light/dark" aria-label="Toggle light/dark">
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg>
+  </button>
+</header>
+
+<div class="page-heading">
+  <div class="repo">
+    <div class="repo-title"><h1 id="repo-name">Repository overview</h1><span id="repo-head" class="branch mono"></span></div>
+    <p>Structure, dependencies, and recent changes.</p>
+  </div>
+  <div class="period"><span class="period-label">Activity period</span>
   <div class="seg" id="window" role="radiogroup" aria-label="Activity window">
     <button type="button" data-w="now" role="radio">Uncommitted</button>
     <button type="button" data-w="1d" role="radio">24h</button>
@@ -26,36 +39,53 @@
     <button type="button" data-w="30d" role="radio">30d</button>
     <button type="button" data-w="90d" role="radio">90d</button>
   </div>
-  <button type="button" id="theme" class="icon-btn" title="Toggle light/dark" aria-label="Toggle light/dark">
-    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg>
-  </button>
-</header>
+  </div>
+</div>
 
-<section class="overview">
+<section class="overview" aria-label="Repository summary">
   <div class="tiles" id="tiles"></div>
   <figure class="chart-card">
     <figcaption class="chart-head">
-      <span class="chart-title">Lines changed per day</span>
+      <span class="chart-title">Daily activity</span>
       <span class="legend"><i class="sw sw-add"></i>added <i class="sw sw-del"></i>deleted</span>
     </figcaption>
     <svg id="chart" role="img" aria-label="Lines added and deleted per day"></svg>
   </figure>
 </section>
 
-<main class="workspace">
-  <section class="canvas" id="canvas">
-    <nav class="crumbs" id="crumbs" aria-label="Level"></nav>
-    <svg id="map" role="img" aria-label="Architecture map"></svg>
-    <div class="map-legend" id="legend"></div>
+<main class="workspace" id="workspace" tabindex="-1">
+  <section class="map-card" aria-labelledby="map-title">
+    <div class="map-heading"><div><h2 id="map-title">Architecture</h2><span id="map-summary" class="map-summary"></span></div>
+      <details class="map-help"><summary aria-label="How to explore the map">?</summary><div><strong>Explore your project</strong><p>Select a node to inspect it. Double-click to open its components or files.</p><p>Drag to pan. Use + and − to zoom. <kbd>Esc</kbd> goes back.</p><p>Use <kbd>/</kbd> to find any component or file.</p></div></details>
+    </div>
+    <nav class="crumbs" id="crumbs" aria-label="Architecture level"></nav>
+    <div class="canvas" id="canvas">
+      <svg id="map" role="group" aria-label="Architecture map"></svg>
+      <div id="model-status" class="model-status" role="status"><strong>Reading your repository…</strong><span>Building a picture of your project.</span></div>
+    </div>
+    <footer class="map-footer"><div class="map-legend" id="legend"></div>
     <div class="map-tools">
       <button type="button" id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+      <output id="zoom-level" aria-label="Zoom level">100%</output>
       <button type="button" id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
       <button type="button" id="fit" title="Fit to screen">Fit</button>
     </div>
+    </footer>
   </section>
-  <aside class="panel" id="panel" aria-live="polite"></aside>
+  <aside class="inspector" aria-label="Project inspector">
+    <div class="inspector-heading"><h2>Inspector</h2><button type="button" id="clear-selection" class="icon-btn" aria-label="Clear selection" title="Clear selection" hidden>×</button></div>
+    <div class="panel-tabs" role="tablist" aria-label="Inspector view"><button type="button" id="tab-overview" role="tab" aria-selected="true" aria-controls="panel" data-tab="overview">Overview</button><button type="button" id="tab-activity" role="tab" aria-selected="false" aria-controls="panel" tabindex="-1" data-tab="activity">Activity</button></div>
+    <div class="panel" id="panel" role="tabpanel" aria-labelledby="tab-overview" tabindex="0"></div>
+  </aside>
 </main>
 
+<dialog id="search-dialog" aria-labelledby="search-title">
+  <div class="search-heading"><h2 id="search-title">Find in project</h2><button type="button" id="search-close" class="icon-btn" aria-label="Close search">×</button></div>
+  <input id="search-input" type="search" placeholder="Search components, files, or systems…" aria-label="Search components, files, or systems" aria-controls="search-results" autocomplete="off" spellcheck="false">
+  <p id="search-count" class="search-count" role="status"></p>
+  <div id="search-results" class="search-results"></div>
+  <div class="search-footer"><span><kbd>↑</kbd> <kbd>↓</kbd> navigate <kbd>↵</kbd> open</span><span><kbd>esc</kbd> close</span></div>
+</dialog>
 <div id="tip" class="tip" hidden></div>
 <script type="module" src="app.js"></script>
 </body>

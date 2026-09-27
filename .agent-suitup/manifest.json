@@ -1,0 +1,54 @@
+{
+  "manifestVersion": 2,
+  "adapters": [
+    "claude",
+    "codex",
+    "grok"
+  ],
+  "components": [
+    {
+      "id": "block/ci-production-parity",
+      "scope": "project"
+    },
+    {
+      "id": "block/completion-evidence",
+      "scope": "project"
+    },
+    {
+      "id": "block/focused-changes",
+      "scope": "project"
+    },
+    {
+      "id": "block/no-unfinished-ui",
+      "scope": "project"
+    },
+    {
+      "id": "block/ponytail",
+      "scope": "project"
+    },
+    {
+      "id": "block/secure-defaults",
+      "scope": "project"
+    },
+    {
+      "id": "block/tdd",
+      "scope": "project"
+    },
+    {
+      "id": "block/transparent-shortcuts",
+      "scope": "project"
+    },
+    {
+      "id": "command/commit-work",
+      "scope": "project"
+    },
+    {
+      "id": "skill/audit-code",
+      "scope": "project"
+    },
+    {
+      "id": "skill/terraform-skill",
+      "scope": "project"
+    }
+  ]
+}

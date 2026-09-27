@@ -78,7 +78,17 @@ func (s *Server) current() ([]byte, string, error) {
 	}
 	generated := m.GeneratedAt
 	m.GeneratedAt = time.Time{}
+	// The history cutoff moves with every scan. Only its day affects the
+	// chart; sub-day changes must not reset the viewer's focus and controls.
+	var since time.Time
+	if m.Git != nil {
+		since = m.Git.Since
+		m.Git.Since = since.Truncate(24 * time.Hour)
+	}
 	stable, _ := json.Marshal(m)
+	if m.Git != nil {
+		m.Git.Since = since
+	}
 	sum := sha1.Sum(stable)
 	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
 	if etag != s.etag {

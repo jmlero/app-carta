@@ -1,0 +1,489 @@
+{
+  "lockfileVersion": 1,
+  "components": {
+    "block/ci-production-parity": {
+      "kind": "block",
+      "version": "1.0.1",
+      "source": {
+        "kind": "bundled",
+        "path": "blocks/ci-production-parity.md",
+        "upstream": "jmlero/app-meerkat",
+        "revision": "51b77a6a0506661979bef8c6b152d8b3d4fcc3ba"
+      },
+      "metadataIntegrity": "sha256-ii/HNkoLycSSpe98y4B+MVQ4ariaBK4HUayj36JNLn4=",
+      "scope": "project",
+      "adapters": [
+        "claude",
+        "codex",
+        "grok"
+      ],
+      "files": [
+        {
+          "path": "./.agents/rules.md",
+          "kind": "block",
+          "id": "block/ci-production-parity",
+          "integrity": "sha256-qBxOIJZU5VOk0bYwzWX1KyqKCysFWrNoH3a+UQ6VruE=",
+          "created": true
+        },
+        {
+          "path": "./AGENTS.md",
+          "kind": "link",
+          "integrity": "sha256-WDMArD6OVTzm57iGvC3gsU6vHl8yDeN8TrpVnbysJew=",
+          "created": false
+        }
+      ],
+      "integrity": "sha256-qBxOIJZU5VOk0bYwzWX1KyqKCysFWrNoH3a+UQ6VruE="
+    },
+    "block/completion-evidence": {
+      "kind": "block",
+      "version": "1.0.1",
+      "source": {
+        "kind": "bundled",
+        "path": "blocks/completion-evidence.md",
+        "upstream": "jmlero/app-meerkat",
+        "revision": "51b77a6a0506661979bef8c6b152d8b3d4fcc3ba"
+      },
+      "metadataIntegrity": "sha256-7O0ZZVHpthuWz1VDCNEiWztU5iRePoK665dvAeNX4vs=",
+      "scope": "project",
+      "adapters": [
+        "claude",
+        "codex",
+        "grok"
+      ],
+      "files": [
+        {
+          "path": "./.agents/rules.md",
+          "kind": "block",
+          "id": "block/completion-evidence",
+          "integrity": "sha256-eg35wxtLD1g/FybpHpyx4nf50FGCRQ8yHsdCRpAAtuc=",
+          "created": true
+        },
+        {
+          "path": "./AGENTS.md",
+          "kind": "link",
+          "integrity": "sha256-WDMArD6OVTzm57iGvC3gsU6vHl8yDeN8TrpVnbysJew=",
+          "created": false
+        }
+      ],
+      "integrity": "sha256-eg35wxtLD1g/FybpHpyx4nf50FGCRQ8yHsdCRpAAtuc="
+    },
+    "block/focused-changes": {
+      "kind": "block",
+      "version": "1.0.0",
+      "source": {
+        "kind": "bundled",
+        "path": "blocks/focused-changes.md"
+      },
+      "metadataIntegrity": "sha256-01t7nlGXORcOmiUroRweX2UKOpx3n+kWHo5rrzvnGwM=",
+      "scope": "project",
+      "adapters": [
+        "claude",
+        "codex",
+        "grok"
+      ],
+      "files": [
+        {
+          "path": "./.agents/rules.md",
+          "kind": "block",
+          "id": "block/focused-changes",
+          "integrity": "sha256-MI8aZYNZrEZHnxNZQHMG4FbOht+G+F1TC+sZLSJGokU=",
+          "created": true
+        },
+        {
+          "path": "./AGENTS.md",
+          "kind": "link",
+          "integrity": "sha256-WDMArD6OVTzm57iGvC3gsU6vHl8yDeN8TrpVnbysJew=",
+          "created": false
+        }
+      ],
+      "integrity": "sha256-MI8aZYNZrEZHnxNZQHMG4FbOht+G+F1TC+sZLSJGokU="
+    },
+    "block/no-unfinished-ui": {
+      "kind": "block",
+      "version": "1.0.0",
+      "source": {
+        "kind": "bundled",
+        "path": "blocks/no-unfinished-ui.md",
+        "upstream": "jmlero/app-meerkat",
+        "revision": "51b77a6a0506661979bef8c6b152d8b3d4fcc3ba"
+      },
+      "metadataIntegrity": "sha256-Z1JhcKDViJgfTTT5FReDu/QJ52/cDJe0/59fwP05z0w=",
+      "scope": "project",
+      "adapters": [
+        "claude",
+        "codex",
+        "grok"
+      ],
+      "files": [
+        {
+          "path": "./.agents/rules.md",
+          "kind": "block",
+          "id": "block/no-unfinished-ui",
+          "integrity": "sha256-7eti0Pwqjj1qnM2E+NX7PT8hd3zNW5C7a6ad1Q+//cg=",
+          "created": true
+        },
+        {
+          "path": "./AGENTS.md",
+          "kind": "link",
+          "integrity": "sha256-WDMArD6OVTzm57iGvC3gsU6vHl8yDeN8TrpVnbysJew=",
+          "created": false
+        }
+      ],
+      "integrity": "sha256-7eti0Pwqjj1qnM2E+NX7PT8hd3zNW5C7a6ad1Q+//cg="
+    },
+    "block/ponytail": {
+      "kind": "block",
+      "version": "1.0.2",
+      "source": {
+        "kind": "bundled",
+        "path": "blocks/ponytail.md",
+        "upstream": "DietrichGebert/ponytail",
+        "revision": "2ed6c52c9d7e5e56942508591085fd45dea277d3"
+      },
+      "metadataIntegrity": "sha256-yXp0Vzt2hOpW9RmaSxNgH54fvpLwvRxVlyip3Tb7Uxw=",
+      "scope": "project",
+      "adapters": [
+        "claude",
+        "codex",
+        "grok"
+      ],
+      "files": [
+        {
+          "path": "./.agents/rules.md",
+          "kind": "block",
+          "id": "block/ponytail",
+          "integrity": "sha256-Ak0M5iJ01XS7jJbjdP2IbPkhVcvVlvY8XY6tV7/yD6k=",
+          "created": true
+        },
+        {
+          "path": "./AGENTS.md",
+          "kind": "link",
+          "integrity": "sha256-WDMArD6OVTzm57iGvC3gsU6vHl8yDeN8TrpVnbysJew=",
+          "created": false
+        }
+      ],
+      "integrity": "sha256-Ak0M5iJ01XS7jJbjdP2IbPkhVcvVlvY8XY6tV7/yD6k="
+    },
+    "block/secure-defaults": {
+      "kind": "block",
+      "version": "1.1.0",
+      "source": {
+        "kind": "bundled",
+        "path": "blocks/secure-defaults.md",
+        "upstream": "jmlero/app-meerkat",
+        "revision": "51b77a6a0506661979bef8c6b152d8b3d4fcc3ba"
+      },
+      "metadataIntegrity": "sha256-/ej0Jfw6U7D8/QlyfMsWb9DiYWJh9wSbHIT2my+aGfA=",
+      "scope": "project",
+      "adapters": [
+        "claude",
+        "codex",
+        "grok"
+      ],
+      "files": [
+        {
+          "path": "./.agents/rules.md",
+          "kind": "block",
+          "id": "block/secure-defaults",
+          "integrity": "sha256-HpuGGmunmEP6BwmFaO6nBLvaovNx6tKLyBOuoD3JClk=",
+          "created": true
+        },
+        {
+          "path": "./AGENTS.md",
+          "kind": "link",
+          "integrity": "sha256-WDMArD6OVTzm57iGvC3gsU6vHl8yDeN8TrpVnbysJew=",
+          "created": false
+        }
+      ],
+      "integrity": "sha256-HpuGGmunmEP6BwmFaO6nBLvaovNx6tKLyBOuoD3JClk="
+    },
+    "block/tdd": {
+      "kind": "block",
+      "version": "1.1.1",
+      "source": {
+        "kind": "bundled",
+        "path": "blocks/tdd.md"
+      },
+      "metadataIntegrity": "sha256-qTgK52xtBPGjGS8HPd3SjiWgqmdpKr6R+jfA8YAWqu0=",
+      "scope": "project",
+      "adapters": [
+        "claude",
+        "codex",
+        "grok"
+      ],
+      "files": [
+        {
+          "path": "./.agents/rules.md",
+          "kind": "block",
+          "id": "block/tdd",
+          "integrity": "sha256-KQ/7nmrKRF124NtUVt5qENVgRnZItwHxyk8C2hE2YjM=",
+          "created": true
+        },
+        {
+          "path": "./AGENTS.md",
+          "kind": "link",
+          "integrity": "sha256-WDMArD6OVTzm57iGvC3gsU6vHl8yDeN8TrpVnbysJew=",
+          "created": false
+        }
+      ],
+      "integrity": "sha256-KQ/7nmrKRF124NtUVt5qENVgRnZItwHxyk8C2hE2YjM="
+    },
+    "block/transparent-shortcuts": {
+      "kind": "block",
+      "version": "1.1.0",
+      "source": {
+        "kind": "bundled",
+        "path": "blocks/transparent-shortcuts.md",
+        "upstream": "jmlero/app-meerkat",
+        "revision": "51b77a6a0506661979bef8c6b152d8b3d4fcc3ba"
+      },
+      "metadataIntegrity": "sha256-iPF3PzHF4UyhjKA5do1YnrKagxh7DdRAxwgXBu8cfeY=",
+      "scope": "project",
+      "adapters": [
+        "claude",
+        "codex",
+        "grok"
+      ],
+      "files": [
+        {
+          "path": "./.agents/rules.md",
+          "kind": "block",
+          "id": "block/transparent-shortcuts",
+          "integrity": "sha256-f2DbmxFcAHYv6UJT2btS/LJ7PsX/4FdaZ2vW0ZBvbGY=",
+          "created": true
+        },
+        {
+          "path": "./AGENTS.md",
+          "kind": "link",
+          "integrity": "sha256-WDMArD6OVTzm57iGvC3gsU6vHl8yDeN8TrpVnbysJew=",
+          "created": false
+        }
+      ],
+      "integrity": "sha256-f2DbmxFcAHYv6UJT2btS/LJ7PsX/4FdaZ2vW0ZBvbGY="
+    },
+    "command/commit-work": {
+      "kind": "command",
+      "version": "1.0.0",
+      "source": {
+        "kind": "bundled",
+        "path": "commands/commit-work/SKILL.md"
+      },
+      "metadataIntegrity": "sha256-yG2GgdmipV5UIPjM+WLm2xjqxOEwWwUF+EyuN5Qn0JM=",
+      "scope": "project",
+      "adapters": [
+        "claude",
+        "codex",
+        "grok"
+      ],
+      "files": [
+        {
+          "path": "./.agents/skills/commit-work/agents/openai.yaml",
+          "kind": "file",
+          "integrity": "sha256-JTeWUKxGbP3PG+ARZtk9HpRsMNtSxblHcaBZqEz7qs8=",
+          "created": true
+        },
+        {
+          "path": "./.agents/skills/commit-work/SKILL.md",
+          "kind": "file",
+          "integrity": "sha256-ktx7fW9iv0RtkuVVPHmmd9RGL1abXfd6Ukmrhdv4lRA=",
+          "created": true
+        },
+        {
+          "path": "./.claude/skills/commit-work/SKILL.md",
+          "kind": "file",
+          "integrity": "sha256-RlqYIwULYioDHQmTBANwl8ySaVFCzxdGMo5//hRQiEg=",
+          "created": true,
+          "claudeCommandBridge": true
+        },
+        {
+          "path": "./.grok/skills/commit-work/SKILL.md",
+          "kind": "file",
+          "integrity": "sha256-RlqYIwULYioDHQmTBANwl8ySaVFCzxdGMo5//hRQiEg=",
+          "created": true,
+          "grokCommandBridge": true
+        }
+      ],
+      "integrity": "sha256-0/WJeE9nk1+FzU42k/ffCeYN4kZb9AlcNkD8GZzLKKA="
+    },
+    "skill/audit-code": {
+      "kind": "skill",
+      "version": "1.0.0",
+      "source": {
+        "kind": "bundled",
+        "path": "skills/audit-code/SKILL.md"
+      },
+      "metadataIntegrity": "sha256-+1g9OG3XxdIfLsnJ6/N8JNiqfmi+esjfxRVNWhLKLQE=",
+      "scope": "project",
+      "adapters": [
+        "claude",
+        "codex",
+        "grok"
+      ],
+      "files": [
+        {
+          "path": "./.agents/skills/audit-code/SKILL.md",
+          "kind": "file",
+          "integrity": "sha256-dkhZ0OjD4t77N0gRi5IqreKH9Hn+r6c5t/b1nAp/S4g=",
+          "created": true
+        },
+        {
+          "path": "./.claude/skills/audit-code",
+          "kind": "symlink",
+          "target": "../../.agents/skills/audit-code",
+          "created": true
+        }
+      ],
+      "integrity": "sha256-2P0xjsqglGrUfUteAx7oM1R8N9rFuanNjSKkg7CKh8g="
+    },
+    "skill/terraform-skill": {
+      "kind": "skill",
+      "version": "2.0.0",
+      "source": {
+        "kind": "remote",
+        "url": "https://raw.githubusercontent.com/antonbabenko/terraform-skill/0a3a4a66e99001347d36a41e10260a825be3ab62/skills/terraform-skill/SKILL.md",
+        "resolvedUrl": "https://raw.githubusercontent.com/antonbabenko/terraform-skill/0a3a4a66e99001347d36a41e10260a825be3ab62/skills/terraform-skill/SKILL.md",
+        "revision": "0a3a4a66e99001347d36a41e10260a825be3ab62",
+        "upstream": "antonbabenko/terraform-skill",
+        "root": "skills/terraform-skill",
+        "resolvedFiles": [
+          {
+            "path": "LICENSE",
+            "resolvedUrl": "https://raw.githubusercontent.com/antonbabenko/terraform-skill/0a3a4a66e99001347d36a41e10260a825be3ab62/LICENSE",
+            "mode": 420,
+            "integrity": "sha256-pTwNg93EhIPtbXlGsnpeVDDxyyRzIK0z4AAW576+JDc="
+          },
+          {
+            "path": "references/ci-cd-workflows.md",
+            "resolvedUrl": "https://raw.githubusercontent.com/antonbabenko/terraform-skill/0a3a4a66e99001347d36a41e10260a825be3ab62/skills/terraform-skill/references/ci-cd-workflows.md",
+            "mode": 420,
+            "integrity": "sha256-PruaHR6IwfMhOBoMF5uflwHl3AN2vW+siJ/qxN0t5sQ="
+          },
+          {
+            "path": "references/code-intelligence-lsp.md",
+            "resolvedUrl": "https://raw.githubusercontent.com/antonbabenko/terraform-skill/0a3a4a66e99001347d36a41e10260a825be3ab62/skills/terraform-skill/references/code-intelligence-lsp.md",
+            "mode": 420,
+            "integrity": "sha256-7l8WfSZZSJYPN93bOT6Ec/ZwkOaOHyvmEtudHALnQ04="
+          },
+          {
+            "path": "references/code-patterns.md",
+            "resolvedUrl": "https://raw.githubusercontent.com/antonbabenko/terraform-skill/0a3a4a66e99001347d36a41e10260a825be3ab62/skills/terraform-skill/references/code-patterns.md",
+            "mode": 420,
+            "integrity": "sha256-eR5Msu0Ql/0Lfd/slNpUQKLqebxSHDbG8vx+VKFOsaE="
+          },
+          {
+            "path": "references/module-patterns.md",
+            "resolvedUrl": "https://raw.githubusercontent.com/antonbabenko/terraform-skill/0a3a4a66e99001347d36a41e10260a825be3ab62/skills/terraform-skill/references/module-patterns.md",
+            "mode": 420,
+            "integrity": "sha256-HZjdxy3Ki+NuEu5mnCumBdJV/F9nrULg7iMxTn/gWj0="
+          },
+          {
+            "path": "references/quick-reference.md",
+            "resolvedUrl": "https://raw.githubusercontent.com/antonbabenko/terraform-skill/0a3a4a66e99001347d36a41e10260a825be3ab62/skills/terraform-skill/references/quick-reference.md",
+            "mode": 420,
+            "integrity": "sha256-B/76o9P4TvUxKdxhoIFBUpHTlmZtmmE7Cpgg6Syh3Y4="
+          },
+          {
+            "path": "references/security-compliance.md",
+            "resolvedUrl": "https://raw.githubusercontent.com/antonbabenko/terraform-skill/0a3a4a66e99001347d36a41e10260a825be3ab62/skills/terraform-skill/references/security-compliance.md",
+            "mode": 420,
+            "integrity": "sha256-nbk8CggAHsdZs4CFWv2TeKm29FLA+HVBXHUJiIA4org="
+          },
+          {
+            "path": "references/state-management.md",
+            "resolvedUrl": "https://raw.githubusercontent.com/antonbabenko/terraform-skill/0a3a4a66e99001347d36a41e10260a825be3ab62/skills/terraform-skill/references/state-management.md",
+            "mode": 420,
+            "integrity": "sha256-mRKlbSHfLdwS+dvab6j5cSwW2F5wMJkfMBGXH5mezGQ="
+          },
+          {
+            "path": "references/testing-frameworks.md",
+            "resolvedUrl": "https://raw.githubusercontent.com/antonbabenko/terraform-skill/0a3a4a66e99001347d36a41e10260a825be3ab62/skills/terraform-skill/references/testing-frameworks.md",
+            "mode": 420,
+            "integrity": "sha256-o1SDqWWmSWAwZYgkmFh8YqK63Dc6BdbmYgsZ643LQl8="
+          },
+          {
+            "path": "SKILL.md",
+            "resolvedUrl": "https://raw.githubusercontent.com/antonbabenko/terraform-skill/0a3a4a66e99001347d36a41e10260a825be3ab62/skills/terraform-skill/SKILL.md",
+            "mode": 420,
+            "integrity": "sha256-cMADg3XTc4tOz8oQFq3TnvSKIGy+1lPJocszYCal44Q="
+          }
+        ]
+      },
+      "metadataIntegrity": "sha256-pt4eXhpBdc/ov0GIjwu+TzekebysulkjEIYMjFOh1AE=",
+      "scope": "project",
+      "adapters": [
+        "claude",
+        "codex",
+        "grok"
+      ],
+      "files": [
+        {
+          "path": "./.agents/skills/terraform-skill/LICENSE",
+          "kind": "file",
+          "integrity": "sha256-pTwNg93EhIPtbXlGsnpeVDDxyyRzIK0z4AAW576+JDc=",
+          "created": true
+        },
+        {
+          "path": "./.agents/skills/terraform-skill/references/ci-cd-workflows.md",
+          "kind": "file",
+          "integrity": "sha256-PruaHR6IwfMhOBoMF5uflwHl3AN2vW+siJ/qxN0t5sQ=",
+          "created": true
+        },
+        {
+          "path": "./.agents/skills/terraform-skill/references/code-intelligence-lsp.md",
+          "kind": "file",
+          "integrity": "sha256-7l8WfSZZSJYPN93bOT6Ec/ZwkOaOHyvmEtudHALnQ04=",
+          "created": true
+        },
+        {
+          "path": "./.agents/skills/terraform-skill/references/code-patterns.md",
+          "kind": "file",
+          "integrity": "sha256-eR5Msu0Ql/0Lfd/slNpUQKLqebxSHDbG8vx+VKFOsaE=",
+          "created": true
+        },
+        {
+          "path": "./.agents/skills/terraform-skill/references/module-patterns.md",
+          "kind": "file",
+          "integrity": "sha256-HZjdxy3Ki+NuEu5mnCumBdJV/F9nrULg7iMxTn/gWj0=",
+          "created": true
+        },
+        {
+          "path": "./.agents/skills/terraform-skill/references/quick-reference.md",
+          "kind": "file",
+          "integrity": "sha256-B/76o9P4TvUxKdxhoIFBUpHTlmZtmmE7Cpgg6Syh3Y4=",
+          "created": true
+        },
+        {
+          "path": "./.agents/skills/terraform-skill/references/security-compliance.md",
+          "kind": "file",
+          "integrity": "sha256-nbk8CggAHsdZs4CFWv2TeKm29FLA+HVBXHUJiIA4org=",
+          "created": true
+        },
+        {
+          "path": "./.agents/skills/terraform-skill/references/state-management.md",
+          "kind": "file",
+          "integrity": "sha256-mRKlbSHfLdwS+dvab6j5cSwW2F5wMJkfMBGXH5mezGQ=",
+          "created": true
+        },
+        {
+          "path": "./.agents/skills/terraform-skill/references/testing-frameworks.md",
+          "kind": "file",
+          "integrity": "sha256-o1SDqWWmSWAwZYgkmFh8YqK63Dc6BdbmYgsZ643LQl8=",
+          "created": true
+        },
+        {
+          "path": "./.agents/skills/terraform-skill/SKILL.md",
+          "kind": "file",
+          "integrity": "sha256-EBN1kQpBrQ3eYyLC9QL3R1Nhd1YKRqnm6Ky9o7j9nxY=",
+          "created": true
+        },
+        {
+          "path": "./.claude/skills/terraform-skill",
+          "kind": "symlink",
+          "target": "../../.agents/skills/terraform-skill",
+          "created": true
+        }
+      ],
+      "integrity": "sha256-+L16SnbJupDlZpzX48xb22eBvCq1nNwIh0MqX+EB4GM="
+    }
+  }
+}

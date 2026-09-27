@@ -21,6 +21,7 @@ const state = {
   level: 'system', scope: null,  // scope: container id (level container) or component id (level component)
   selected: null,                // element key: container/component/external id, "file:<path>"
   focus: null,                   // commit hash highlighted on the map
+  panelTab: 'overview',
   win: WINDOWS[store.get('carta.window')] !== undefined ? store.get('carta.window') : '7d',
   view: { x: 0, y: 0, k: 1 },
   fitKey: null,
@@ -536,10 +537,29 @@ function layout(nodes, edges) {
   return { pos: pos2, routes, width: maxX - minX, height };
 }
 
-function curve(pts) {
+// Reuse the same dependency layout in either direction, choosing the one
+// that gives the nodes more space at the current canvas dimensions.
+function graphLayout(nodes, edges, width, height) {
+  const vertical = { ...layout(nodes, edges), horizontal: false };
+  const rotated = layout(nodes.map((n) => ({ ...n, w: n.h, h: n.w })), edges);
+  const horizontal = {
+    width: rotated.height, height: rotated.width, horizontal: true,
+    pos: new Map([...rotated.pos].map(([k, p]) => [k, { x: p.y, y: p.x, w: p.h, h: p.w }])),
+    routes: rotated.routes.map((r) => ({ ...r, pts: r.pts.map(([x, y]) => [y, x]) })),
+  };
+  const scale = (l) => Math.min((width - 64) / (l.width + 60), (height - 56) / (l.height + 66), 1.15);
+  return scale(horizontal) > scale(vertical) * 1.08 ? horizontal : vertical;
+}
+
+function curve(pts, horizontal = false) {
   let d = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
   for (let i = 1; i < pts.length; i++) {
     const [x0, y0] = pts[i - 1], [x1, y1] = pts[i];
+    if (horizontal) {
+      const mx = (x0 + x1) / 2;
+      d += ` C${mx.toFixed(1)},${y0.toFixed(1)} ${mx.toFixed(1)},${y1.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)}`;
+      continue;
+    }
     if (Math.abs(y1 - y0) < 1) { d += ` L${x1.toFixed(1)},${y1.toFixed(1)}`; continue; }
     const my = (y0 + y1) / 2;
     d += ` C${x0.toFixed(1)},${my.toFixed(1)} ${x1.toFixed(1)},${my.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)}`;
@@ -586,7 +606,8 @@ function renderGraph(root) {
     text(root, 0, 0, 'No TypeScript, Go or Python sources found.', 'empty-state');
     return { width: 400, height: 40, key: 'empty' };
   }
-  const L = layout(g.nodes, g.edges);
+  const canvas = $('#canvas');
+  const L = graphLayout(g.nodes, g.edges, canvas.clientWidth, canvas.clientHeight);
   const inner = g.nodes.filter((n) => !n.pin);
   if (inner.length) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -608,7 +629,7 @@ function renderGraph(root) {
     if (r.implied && !r.e.isNew) cls.push('implied');
     if (r.e.isNew) cls.push('new');
     const eg = el('g', { class: cls.join(' '), 'data-from': r.e.from, 'data-to': r.e.to }, edgeLayer);
-    const d = curve(r.pts);
+    const d = curve(r.pts, L.horizontal);
     const marker = r.e.isNew ? 'url(#arrow-new)' : 'url(#arrow)';
     el('path', { d, class: 'line', 'marker-end': marker, 'stroke-width': (1.2 + Math.min(2.3, Math.log2(r.e.weight) * 0.6)).toFixed(2) }, eg);
     el('path', { d, class: 'hitline' }, eg);
@@ -619,7 +640,7 @@ function renderGraph(root) {
   for (const n of g.nodes) drawNode(nodeLayer, n, L.pos.get(n.key), maxAdded, focus);
   if (focus) root.classList.add('dimmed');
   root.classList.add('hide-implied'); // implied edges appear when a node is highlighted
-  return { width: L.width, height: L.height + 20, top: inner.length ? -46 : 0, key: g.nodes.map((n) => n.key).join(',') };
+  return { width: L.width, height: L.height + 20, top: inner.length ? -46 : 0, key: L.horizontal + ':' + g.nodes.map((n) => n.key).join(',') };
 }
 
 function focusSet() {
@@ -642,7 +663,7 @@ function drawNode(parent, n, p, maxAdded, focus) {
   if (n.data.role) cls.push('support');
   if (state.selected === n.key) cls.push('selected');
   if (focus && focus.has(n.key)) cls.push('touched', 'hl');
-  const g = el('g', { class: cls.join(' '), transform: `translate(${p.x.toFixed(1)},${p.y.toFixed(1)})`, 'data-key': n.key }, parent);
+  const g = el('g', { class: cls.join(' '), transform: `translate(${p.x.toFixed(1)},${p.y.toFixed(1)})`, 'data-key': n.key, tabindex: 0, role: 'button', 'aria-label': `${n.data.name}, ${n.type}. Enter to inspect.` }, parent);
   const d = n.type === 'external' ? blank() : deltaOf(n.key);
   const share = d.added / maxAdded;
   const isDb = n.type === 'external' && n.data.kind === 'database';
@@ -653,7 +674,7 @@ function drawNode(parent, n, p, maxAdded, focus) {
     el('path', { d: `M0,${e} A${w / 2},${e} 0 0 0 ${w},${e}`, class: 'box', fill: 'none' }, g);
   } else {
     el('rect', { width: w, height: h, rx: 12, class: 'box' }, g);
-    if (d.added > 0) el('rect', { width: w, height: h, rx: 12, class: 'tint', 'fill-opacity': (0.04 + 0.16 * Math.sqrt(share)).toFixed(3) }, g);
+    if (d.added > 0) el('rect', { width: w, height: h, rx: 12, class: 'tint', 'fill-opacity': (0.02 + 0.07 * Math.sqrt(share)).toFixed(3) }, g);
   }
   const top = isDb ? 30 : 22;
   let kind, name = n.data.name, stats;
@@ -710,6 +731,9 @@ function drawNode(parent, n, p, maxAdded, focus) {
   }
   g.addEventListener('click', (ev) => { ev.stopPropagation(); if (!state.dragged) select(n.key); });
   g.addEventListener('dblclick', (ev) => { ev.stopPropagation(); drill(n.key); });
+  g.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); select(n.key); $('#panel').focus({ preventScroll: true }); }
+  });
   g.addEventListener('mouseenter', (ev) => { highlight(n.key); showTip(ev, nodeTip(n, d)); });
   g.addEventListener('mousemove', moveTip);
   g.addEventListener('mouseleave', () => { highlight(null); hideTip(); });
@@ -768,7 +792,7 @@ function renderTreemap(root) {
     const cls = ['tile-file'];
     if (state.selected === key) cls.push('selected');
     if (focus && focus.has(key)) cls.push('touched');
-    const g = el('g', { class: cls.join(' '), transform: `translate(${r.x + 2},${r.y + 2})` }, root);
+    const g = el('g', { class: cls.join(' '), transform: `translate(${r.x + 2},${r.y + 2})`, tabindex: 0, role: 'button', 'aria-label': `${f.path}, ${fmt(f.loc)} lines of code. Enter to inspect.` }, root);
     const w = Math.max(0, r.w - 4), h = Math.max(0, r.h - 4);
     el('rect', { width: w, height: h, rx: 8, class: 'bg' }, g);
     if (d.added) el('rect', { width: w, height: h, rx: 8, class: 'tint', fill: 'var(--heat)', 'fill-opacity': (0.05 + 0.2 * Math.sqrt(d.added / maxAdded)).toFixed(3), 'pointer-events': 'none' }, g);
@@ -788,6 +812,9 @@ function renderTreemap(root) {
       el('circle', { cx: w - 9, cy: 9, r: 4, fill: 'var(--live)' }, g);
     }
     g.addEventListener('click', (ev) => { ev.stopPropagation(); if (!state.dragged) select(key); });
+    g.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); select(key); $('#panel').focus({ preventScroll: true }); }
+    });
     g.addEventListener('mouseenter', (ev) => showTip(ev, `<b>${esc(name)}</b><div class="m">${fmt(f.loc)} LOC${f.test ? ' · test' : ''}</div>${d.added || d.deleted ? `<div><span class="good">+${fmt(d.added)}</span> <span class="bad">−${fmt(d.deleted)}</span> <span class="m">${WINDOW_LABEL[state.win]}</span></div>` : ''}`));
     g.addEventListener('mousemove', moveTip);
     g.addEventListener('mouseleave', hideTip);
@@ -833,8 +860,7 @@ function squarify(items, rect) {
 
 function renderLegend() {
   const lg = $('#legend');
-  const win = WINDOW_LABEL[state.win];
-  lg.innerHTML = `<span><i class="meter"></i>lines added, ${esc(win)}</span><span><i class="dot"></i>uncommitted</span>` +
+  lg.innerHTML = `<span><i class="meter"></i>Lines added</span><span><i class="dot"></i>Uncommitted</span>` +
     (state.level === 'component' ? '<span>tile size = lines of code</span>' : '<span><i class="arrow"></i>depends on</span>' +
       (state.act.baseline ? '<span><i class="arrow new"></i>new dependency</span>' : '') + '<span><i class="dash"></i>outside this scope</span>');
 }
@@ -844,6 +870,7 @@ function renderLegend() {
 function applyView() {
   const vp = $('#map .viewport');
   if (vp) vp.setAttribute('transform', `translate(${state.view.x.toFixed(1)},${state.view.y.toFixed(1)}) scale(${state.view.k.toFixed(4)})`);
+  $('#zoom-level').textContent = Math.round(state.view.k * 100) + '%';
 }
 
 function fit() {
@@ -852,12 +879,9 @@ function fit() {
   const cw = c.clientWidth, ch = c.clientHeight;
   const top = s.top || 0;
   const H = s.height - top, W = s.width + 60;
-  // Below this scale text is unreadable: show the top of the map instead.
-  // Small screens favour the whole picture.
-  const minReadable = cw < 640 ? 0.3 : 0.62;
-  const k = Math.max(minReadable, Math.min((cw - 48) / W, (ch - 110) / H, 1.15));
-  const y = H * k > ch - 110 ? 64 - top * k : 58 + (ch - 110 - H * k) / 2 - top * k;
-  const x = s.width * k > cw - 48 ? 40 : (cw - s.width * k) / 2;
+  const k = Math.max(0.01, Math.min((cw - 64) / W, (ch - 56) / H, 1.15));
+  const y = 28 + (ch - 56 - H * k) / 2 - top * k;
+  const x = (cw - s.width * k) / 2;
   state.view = { k, x, y };
   applyView();
 }
@@ -906,11 +930,12 @@ function setupPanZoom() {
     svg.classList.remove('panning');
     setTimeout(() => { state.dragged = false; }, 0);
   });
+  window.addEventListener('pointercancel', () => { start = null; svg.classList.remove('panning'); });
   svg.addEventListener('click', () => { if (!state.dragged && (state.selected || state.focus)) { state.selected = null; state.focus = null; render(); } });
   $('#zoom-in').onclick = () => zoomAt(svg.clientWidth / 2, svg.clientHeight / 2, 1.25);
   $('#zoom-out').onclick = () => zoomAt(svg.clientWidth / 2, svg.clientHeight / 2, 0.8);
   $('#fit').onclick = fit;
-  window.addEventListener('resize', () => { clearTimeout(state.rt); state.rt = setTimeout(() => { renderChart(); fit(); }, 120); });
+  window.addEventListener('resize', () => { clearTimeout(state.rt); state.rt = setTimeout(() => { if (!state.model) return; renderChart(); renderMap(); fit(); }, 120); });
 }
 
 // ---------------------------------------------------------------- tooltip
@@ -951,6 +976,8 @@ function select(key) {
   const info = elementInfo(key);
   if (!info) return;
   state.focus = null;
+  state.panelTab = 'overview';
+  if (info.type === 'container' && state.level !== 'system' && state.scope !== key) { navigate('system', null, { select: key }); return; }
   if (info.type === 'component' && state.level === 'system') { navigate('container', state.idx.contOf.get(key).id, { select: key }); return; }
   if (info.type === 'component' && state.level === 'component' && state.scope !== key) { navigate('container', state.idx.contOf.get(key).id, { select: key }); return; }
   if (info.type === 'component' && state.level === 'container' && state.idx.contOf.get(key).id !== state.scope) { navigate('container', state.idx.contOf.get(key).id, { select: key }); return; }
@@ -960,7 +987,8 @@ function select(key) {
 }
 
 function fromHash() {
-  const id = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
+  let id;
+  try { id = decodeURIComponent(location.hash.replace(/^#\/?/, '')); } catch { id = ''; }
   if (id && state.idx.containers.has(id)) return ['container', id];
   if (id && state.idx.components.has(id)) return ['component', id];
   if (!id && state.model.containers.length === 1) return ['container', state.model.containers[0].id];
@@ -979,6 +1007,12 @@ function renderCrumbs() {
     (i ? '<span class="sep">›</span>' : '') +
     `<button type="button" data-level="${lvl}" data-id="${esc(id ?? '')}" ${i === parts.length - 1 ? 'aria-current="true"' : ''}><span class="lvl">${label}</span>${esc(name)}</button>`).join('');
   nav.querySelectorAll('button').forEach((b) => { b.onclick = () => navigate(b.dataset.level, b.dataset.id || null); });
+  const files = state.level === 'component' ? state.idx.components.get(state.scope).files.length : null;
+  const graph = files === null ? buildGraph() : null;
+  $('#map-title').textContent = files === null ? 'Architecture' : 'Files';
+  $('#map-summary').textContent = files === null
+    ? `${graph.nodes.length} elements · ${graph.edges.length} dependencies`
+    : `${files} files · sized by lines of code`;
 }
 
 // ---------------------------------------------------------------- overview (tiles + chart)
@@ -997,10 +1031,9 @@ function renderTiles() {
       return `${m.containers.length} container${m.containers.length === 1 ? '' : 's'} · ${fmt(m.totals.files)} files`;
     })()],
     state.win === 'now'
-      ? ['Uncommitted files', fmt(a.commits[0]?.changes.length || 0), a.commits[0] ? 'last touched ' + ago(a.commits[0].time) : 'working tree clean']
-      : ['Commits', fmt(t.commits), `${esc(win)} · ${fmt(t.newFiles)} new files`],
-    ['Written by agents', t.added ? pct(t.agentAdded, t.added) : '—', t.agentAdded ? [...a.agents.entries()].sort((x, y) => y[1] - x[1]).map(([n]) => esc(n)).join(', ') : 'no agent co-authors'],
-    ['Tests', pct(m.totals.testLoc, m.totals.loc), 'of lines of code'],
+      ? ['Uncommitted files', m.git ? fmt(a.liveFiles.size) : '—', m.git ? (a.liveFiles.size ? 'In your working tree' : 'Working tree clean') : 'No git history']
+      : ['Commits', m.git ? fmt(t.commits) : '—', m.git ? `${esc(win)} · ${fmt(t.newFiles)} new files` : 'No git history'],
+    ['Agent contribution', t.added ? pct(t.agentAdded, t.added) : '—', t.agentAdded ? [...a.agents.entries()].sort((x, y) => y[1] - x[1]).map(([n]) => esc(n)).join(', ') : (t.added ? 'No detected agent authors' : 'No added lines in period')],
   ];
   $('#tiles').innerHTML = tiles.map(([l, v, s]) => `<div class="tile"><div class="label">${l}</div><div class="value">${v}</div><div class="sub">${s}</div></div>`).join('');
 }
@@ -1008,7 +1041,7 @@ function renderTiles() {
 function dailySeries() {
   const m = state.model;
   if (!m.git) return [];
-  const start = new Date(m.git.since); start.setHours(0, 0, 0, 0);
+  const start = new Date(state.win === 'now' ? now() : Math.max(Date.parse(m.git.since), state.act.since)); start.setHours(0, 0, 0, 0);
   const today = new Date(now()); today.setHours(0, 0, 0, 0);
   const days = [];
   const byDay = new Map();
@@ -1017,7 +1050,7 @@ function dailySeries() {
     days.push(row);
     byDay.set(row.date.toDateString(), row);
   }
-  for (const c of m.git.commits) {
+  for (const c of state.act.commits) {
     const row = byDay.get(new Date(c.worktree ? now() : c.time).toDateString());
     if (!row) continue;
     if (!c.worktree) row.commits++;
@@ -1036,11 +1069,17 @@ function bar(x, y, w, h, up) {
 
 function renderChart() {
   const svg = $('#chart');
+  if (!state.model) return;
   const days = dailySeries();
   svg.innerHTML = '';
   const W = svg.clientWidth || 480, H = svg.clientHeight || 92;
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-  if (!days.length) { text(svg, 4, H / 2, 'No git history', 'tick'); return; }
+  svg.setAttribute('aria-label', `Daily lines added and deleted, ${WINDOW_LABEL[state.win]}`);
+  if (!days.length) { text(svg, 4, H / 2, 'No git history available', 'tick'); return; }
+  if (!days.some((d) => d.added || d.deleted)) {
+    text(svg, 4, H / 2, state.win === 'now' ? 'Working tree clean' : 'No line changes in this period', 'tick');
+    return;
+  }
   const padL = 34, padR = 4, padT = 6, padB = 16;
   const maxUp = Math.max(1, ...days.map((d) => d.added));
   const maxDown = Math.max(...days.map((d) => d.deleted));
@@ -1051,12 +1090,6 @@ function renderChart() {
   const band = (W - padL - padR) / days.length;
   const bw = Math.max(1.5, Math.min(24, band * 0.72));
   const xOf = (i) => padL + i * band + (band - bw) / 2;
-  if (state.win !== 'now') {
-    const from = Math.max(0, days.length - Math.max(1, WINDOWS[state.win]));
-    el('rect', { x: padL + from * band, y: padT, width: (days.length - from) * band, height: plotH, class: 'window' }, svg);
-  } else {
-    el('rect', { x: padL + (days.length - 1) * band, y: padT, width: band, height: plotH, class: 'window' }, svg);
-  }
   el('line', { x1: padL, x2: W - padR, y1: padT, y2: padT, class: 'grid' }, svg);
   text(svg, padL - 6, padT + 4, '+' + compact(maxUp), 'tick', { 'text-anchor': 'end' });
   if (maxDown) text(svg, padL - 6, base + downH, '−' + compact(maxDown), 'tick', { 'text-anchor': 'end' });
@@ -1067,7 +1100,7 @@ function renderChart() {
   });
   el('line', { x1: padL, x2: W - padR, y1: base, y2: base, class: 'base' }, svg);
   const label = (d) => d.date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-  text(svg, padL, H - 3, label(days[0]), 'tick');
+  if (days.length > 1) text(svg, padL, H - 3, label(days[0]), 'tick');
   text(svg, W - padR, H - 3, 'today', 'tick', { 'text-anchor': 'end' });
   if (days.length > 20) text(svg, padL + (W - padL - padR) / 2, H - 3, label(days[Math.floor(days.length / 2)]), 'tick', { 'text-anchor': 'middle' });
   days.forEach((d, i) => {
@@ -1091,13 +1124,13 @@ function commitRows(commits, limit = 40) {
   return '<ul class="rows">' + commits.slice(0, limit).map((c) => {
     const d = c.changes.reduce((s, ch) => ({ added: s.added + ch.added, deleted: s.deleted + ch.deleted }), { added: 0, deleted: 0 });
     const who = c.worktree ? '<span class="chip wt">working tree</span>' : `${esc(c.author)}${c.agent ? `<span class="chip agent">${esc(c.agent)}</span>` : ''}`;
-    return `<li data-commit="${esc(c.hash)}" class="${state.focus === c.hash ? 'on' : ''}"><span class="t">${esc(c.subject)}</span><span class="n">${deltaHTML(d)}</span><span class="m">${who} · ${ago(c.time)}</span><span class="n m">${c.changes.length} file${c.changes.length === 1 ? '' : 's'}</span></li>`;
+    return `<li><button type="button" data-commit="${esc(c.hash)}" class="row ${state.focus === c.hash ? 'on' : ''}" title="${esc(c.subject)}"><span class="t">${esc(c.subject)}</span><span class="n">${deltaHTML(d)}</span><span class="m">${who} · ${ago(c.time)}</span><span class="n m">${c.changes.length} file${c.changes.length === 1 ? '' : 's'}</span></button></li>`;
   }).join('') + '</ul>' + (commits.length > limit ? `<p class="note">and ${commits.length - limit} more</p>` : '');
 }
 
 function barRows(rows) {
   const max = Math.max(1, ...rows.map((r) => r.value));
-  return '<ul class="rows">' + rows.map((r) => `<li data-select="${esc(r.key)}"><span class="t">${esc(r.name)}</span><span class="n">${r.right}</span>${r.meta ? `<span class="m">${r.meta}</span><span></span>` : ''}<span class="bar"><i style="width:${Math.max(2, (100 * r.value) / max).toFixed(1)}%"></i></span></li>`).join('') + '</ul>';
+  return '<ul class="rows">' + rows.map((r) => `<li><button type="button" class="row" data-select="${esc(r.key)}" title="${esc(r.name)}"><span class="t">${esc(r.name)}</span><span class="n">${r.right}</span>${r.meta ? `<span class="m">${r.meta}</span><span></span>` : ''}<span class="bar"><i style="width:${Math.max(2, (100 * r.value) / max).toFixed(1)}%"></i></span></button></li>`).join('') + '</ul>';
 }
 
 function relationsOf(key) {
@@ -1122,11 +1155,17 @@ function relationsOf(key) {
 
 function linkRows(list) {
   if (!list.length) return '<p class="note">None</p>';
-  return '<ul class="rows">' + list.map((x) => `<li data-select="${esc(x.key)}"><span class="t">${esc(x.name)}</span><span class="n m">${x.w} import${x.w === 1 ? '' : 's'}</span></li>`).join('') + '</ul>';
+  return '<ul class="rows">' + list.map((x) => `<li><button type="button" class="row" data-select="${esc(x.key)}" title="${esc(x.name)}"><span class="t">${esc(x.name)}</span><span class="n m">${x.w} import${x.w === 1 ? '' : 's'}</span></button></li>`).join('') + '</ul>';
 }
 
 function renderPanel() {
   const p = $('#panel');
+  $('#clear-selection').hidden = !state.selected && !state.focus;
+  document.querySelectorAll('[data-tab]').forEach((b) => {
+    b.setAttribute('aria-selected', String(b.dataset.tab === state.panelTab));
+    b.tabIndex = b.dataset.tab === state.panelTab ? 0 : -1;
+  });
+  p.setAttribute('aria-labelledby', 'tab-' + state.panelTab);
   if (state.focus) { p.innerHTML = panelCommit(); return; }
   const key = state.selected || (state.level === 'system' ? 'system' : state.scope);
   p.innerHTML = panelElement(key, !state.selected);
@@ -1177,7 +1216,7 @@ function archHTML(key) {
   if (!rows.length) return h + `<p class="note">No structural changes since ${esc(state.act.baseline.rev)}.</p>`;
   const limit = 14;
   h += '<ul class="rows">' + rows.slice(0, limit).map((r) =>
-    `<li data-select="${esc(r.sel)}"><span class="t wrap"><b class="${r.sign === '+' ? 'good' : 'bad'}">${r.sign}</b> ${esc(r.text)}</span><span></span><span class="m">${r.what}</span></li>`).join('') + '</ul>';
+    `<li><button type="button" class="row" data-select="${esc(r.sel)}"><span class="t wrap"><b class="${r.sign === '+' ? 'good' : 'bad'}">${r.sign}</b> ${esc(r.text)}</span><span></span><span class="m">${r.what}</span></button></li>`).join('') + '</ul>';
   if (rows.length > limit) h += `<p class="note">and ${rows.length - limit} more</p>`;
   return h;
 }
@@ -1197,6 +1236,7 @@ function panelElement(key, isScope) {
   if (info.type === 'external') h += `<div class="tech">${esc(info.data.kind)}</div>`;
 
   if (info.type === 'external') {
+    if (state.panelTab === 'activity') return h + '<p class="note">External systems have no local files or commit history. Select a component to explore its activity.</p>';
     const users = state.model.relations.filter((r) => r.to === key).map((r) => ({ key: r.from, name: elementInfo(r.from)?.name + ' · ' + idx.contOf.get(r.from)?.name, w: r.weight }));
     h += `<h3>Detected through</h3><div class="tags">${info.data.libraries.map((l) => `<span>${esc(l)}</span>`).join('')}</div>`;
     h += `<h3>Used by</h3>${linkRows(users)}`;
@@ -1207,7 +1247,7 @@ function panelElement(key, isScope) {
   const files = info.type === 'file' ? 1 : info.stats.files;
   h += `<div class="facts"><div class="fact"><b>${compact(loc)}</b><span>lines of code</span></div>` +
     (info.type === 'file' ? `<div class="fact"><b>${info.data.test ? 'yes' : 'no'}</b><span>test file</span></div>` : `<div class="fact"><b>${fmt(files)}</b><span>files</span></div>`) +
-    `<div class="fact"><b>${info.type === 'file' ? fmt(d.commits) : pct(info.stats.testLoc, info.stats.loc)}</b><span>${info.type === 'file' ? 'commits' : 'tests'}</span></div></div>`;
+    `<div class="fact"><b>${info.type === 'file' ? fmt(d.commits) : pct(info.stats.testLoc, info.stats.loc)}</b><span>${info.type === 'file' ? 'commits' : 'test code'}</span></div></div>`;
 
   if (!isScope && (info.type === 'container' || info.type === 'component')) {
     h += `<div class="actions"><button type="button" class="btn primary" data-open="${esc(key)}">Open ${info.type === 'container' ? 'components' : 'files'} ›</button></div>`;
@@ -1217,25 +1257,30 @@ function panelElement(key, isScope) {
     const commits = state.act.commits.filter((c) => c.changes.some((ch) => changeMatches(ch, key)));
     const agentShare = d.agentAdded ? ` · ${pct(d.agentAdded, d.added)} by agents` : '';
     h += `<h3>Changes · ${esc(win)}</h3><p class="lede" style="margin:0 0 6px">${deltaHTML(d)} lines · ${fmt(d.commits)} commit${d.commits === 1 ? '' : 's'}${d.newFiles ? ` · ${fmt(d.newFiles)} new file${d.newFiles === 1 ? '' : 's'}` : ''}${agentShare}</p>`;
-    if (info.type !== 'file') h += archHTML(key);
+    if (state.panelTab === 'activity') {
+      h += `<h3>${info.type === 'file' ? 'Commits' : 'Recent commits'}</h3>` + commitRows(commits);
+      if (info.type !== 'file') h += archHTML(key);
+      return h;
+    }
     if (info.type === 'system' || info.type === 'container') {
       const comps = info.type === 'system' ? [...idx.components.values()] : info.data.components;
-      const hot = comps.map((c) => ({ c, d: deltaOf(c.id) })).filter((x) => x.d.added + x.d.deleted > 0).sort((a, b) => b.d.added + b.d.deleted - (a.d.added + a.d.deleted)).slice(0, 8);
+      const hot = comps.map((c) => ({ c, d: deltaOf(c.id) })).filter((x) => x.d.added + x.d.deleted > 0).sort((a, b) => b.d.added + b.d.deleted - (a.d.added + a.d.deleted)).slice(0, 5);
       if (hot.length) {
-        h += `<h3>Hotspots</h3>` + barRows(hot.map(({ c, d: cd }) => ({
+        h += `<h3>Most active components</h3>` + barRows(hot.map(({ c, d: cd }) => ({
           key: c.id, name: c.name, value: cd.added + cd.deleted, right: deltaHTML(cd),
           meta: info.type === 'system' ? esc(idx.contOf.get(c.id).name) + (isLive(c.id) ? ' · <span class="livetxt">● uncommitted</span>' : '') : (isLive(c.id) ? '<span class="livetxt">● uncommitted</span>' : ''),
         })));
       }
     }
-    h += `<h3>${info.type === 'file' ? 'Commits' : 'Recent commits'}</h3>` + commitRows(commits);
+    if (info.type === 'file') h += `<h3>Recent commits</h3>` + commitRows(commits, 5);
   }
+  if (state.panelTab === 'activity') return h + '<p class="note">No git history available for this repository.</p>';
 
   if (info.type === 'system') {
     h += `<h3>Containers</h3>` + barRows(state.model.containers.map((c) => ({ key: c.id, name: c.name, value: c.stats.loc, right: compact(c.stats.loc) + ' LOC', meta: esc(c.technology) })));
   }
   if (info.type === 'container') {
-    h += `<h3>Components by size</h3>` + barRows([...info.data.components].sort((a, b) => b.stats.loc - a.stats.loc).map((c) => ({ key: c.id, name: c.name, value: c.stats.loc, right: compact(c.stats.loc) + ' LOC' })));
+    h += `<details><summary>All ${info.data.components.length} components</summary>` + barRows([...info.data.components].sort((a, b) => b.stats.loc - a.stats.loc).map((c) => ({ key: c.id, name: c.name, value: c.stats.loc, right: compact(c.stats.loc) + ' LOC' }))) + '</details>';
   }
   if (info.type === 'component') {
     const fl = [...info.data.files].sort((a, b) => b.loc - a.loc).slice(0, 15);
@@ -1243,7 +1288,10 @@ function panelElement(key, isScope) {
   }
   if (info.type === 'container' || info.type === 'component') {
     const rel = relationsOf(key);
-    h += `<h3>Depends on</h3>${linkRows(rel.uses)}<h3>Used by</h3>${linkRows(rel.usedBy)}`;
+    if (rel.uses.length || rel.usedBy.length) {
+      if (rel.uses.length) h += `<h3>Depends on</h3>${linkRows(rel.uses)}`;
+      if (rel.usedBy.length) h += `<h3>Used by</h3>${linkRows(rel.usedBy)}`;
+    } else if (info.type === 'component') h += '<h3>Dependencies</h3><p class="note">No dependencies detected in this repository.</p>';
   }
   if (info.type === 'container' && info.data.dependencies.length) {
     h += `<h3>Libraries</h3><div class="tags">${info.data.dependencies.slice(0, 40).map((l) => `<span>${esc(l)}</span>`).join('')}</div>`;
@@ -1269,13 +1317,79 @@ function panelCommit() {
 }
 
 function setupPanel() {
+  document.querySelectorAll('[data-tab]').forEach((b) => {
+    b.onclick = () => { state.panelTab = b.dataset.tab; state.focus = null; render(); };
+    b.onkeydown = (e) => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+      e.preventDefault();
+      const next = e.key === 'Home' ? 'overview' : e.key === 'End' ? 'activity' : b.dataset.tab === 'overview' ? 'activity' : 'overview';
+      $('#tab-' + next).click();
+      $('#tab-' + next).focus();
+    };
+  });
+  $('#clear-selection').onclick = () => { state.selected = null; state.focus = null; render(); };
   $('#panel').addEventListener('click', (e) => {
     const t = e.target.closest('[data-select],[data-open],[data-commit],[data-clear]');
     if (!t) return;
     if (t.dataset.open) drill(t.dataset.open);
-    else if (t.dataset.commit) { state.focus = state.focus === t.dataset.commit ? null : t.dataset.commit; render(); }
+    else if (t.dataset.commit) { state.panelTab = 'activity'; state.focus = state.focus === t.dataset.commit ? null : t.dataset.commit; render(); }
     else if (t.hasAttribute('data-clear')) { state.focus = null; render(); }
     else if (t.dataset.select) { state.focus = null; const k = t.dataset.select; state.selected = null; select(k); }
+  });
+}
+
+// ---------------------------------------------------------------- local project search
+
+function searchElements(query) {
+  if (!state.idx) return [];
+  const q = query.trim().toLowerCase();
+  const rows = [];
+  const add = (key, name, path, type) => {
+    const label = name.toLowerCase(), location = (path || '').toLowerCase();
+    const tail = label.split('/').pop();
+    if (q && !label.includes(q) && !location.includes(q)) return;
+    const score = label === q || tail === q ? 0 : tail.startsWith(q) ? 1 : label.includes(q) ? 2 : 3;
+    rows.push({ key, name, path: path || '', type, score });
+  };
+  for (const c of state.idx.containers.values()) add(c.id, c.name, c.path, 'container');
+  for (const c of state.idx.components.values()) add(c.id, c.name, c.path, 'component');
+  for (const e of state.idx.externals.values()) add(e.id, e.name, '', 'external');
+  if (q) for (const [path] of state.idx.files) add('file:' + path, path.split('/').pop(), path, 'file');
+  return rows.sort((a, b) => a.score - b.score || Number(a.type === 'file') - Number(b.type === 'file') || a.name.localeCompare(b.name)).slice(0, 30);
+}
+
+function setupSearch() {
+  const dialog = $('#search-dialog'), input = $('#search-input'), results = $('#search-results');
+  const update = () => {
+    const rows = searchElements(input.value);
+    $('#search-count').textContent = input.value.trim() ? `${rows.length === 30 ? 'First 30' : rows.length} result${rows.length === 1 ? '' : 's'}` : 'Browse your project';
+    results.innerHTML = rows.length ? rows.map((r) => `<button type="button" class="search-result" data-result="${esc(r.key)}"><span><strong>${esc(r.name)}</strong>${r.path && r.path !== r.name ? `<small>${esc(r.path)}</small>` : ''}</span><span class="result-type">${r.type}</span></button>`).join('') : '<p class="search-empty">No matches. Try a file name or a shorter search.</p>';
+  };
+  const open = () => { if (!state.model) return; input.value = ''; update(); dialog.showModal(); input.focus(); };
+  $('#search-open').onclick = open;
+  $('#search-close').onclick = () => dialog.close();
+  input.addEventListener('input', update);
+  dialog.addEventListener('click', (e) => {
+    const result = e.target.closest('[data-result]');
+    if (result) { dialog.close(); select(result.dataset.result); $('#panel').focus(); }
+    else if (e.target === dialog) {
+      const rect = dialog.getBoundingClientRect();
+      if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) dialog.close();
+    }
+  });
+  dialog.addEventListener('keydown', (e) => {
+    const buttons = [...results.querySelectorAll('button')];
+    if (e.key === 'Enter' && e.target === input) { e.preventDefault(); buttons[0]?.click(); }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const index = buttons.indexOf(document.activeElement);
+      const next = index + (e.key === 'ArrowDown' ? 1 : -1);
+      if (next < 0) input.focus(); else buttons[Math.min(next, buttons.length - 1)]?.focus();
+    }
+  });
+  window.addEventListener('keydown', (e) => {
+    const typing = e.target.closest('input, textarea, [contenteditable="true"]');
+    if ((e.key === '/' && !typing) || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k')) { e.preventDefault(); if (!dialog.open) open(); }
   });
 }
 
@@ -1285,12 +1399,17 @@ function renderTop() {
   const m = state.model;
   document.title = m.system.name + ' · carta';
   $('#repo-name').textContent = m.system.name;
-  $('#repo-head').textContent = m.git ? `${m.git.branch}@${m.git.head}` : '';
-  document.querySelectorAll('#window button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.w === state.win)));
+  $('#repo-head').textContent = m.git ? m.git.branch || 'Detached HEAD' : '';
+  $('#repo-head').title = m.git ? `Revision ${m.git.head}` : '';
+  document.querySelectorAll('#window button').forEach((b) => {
+    b.setAttribute('aria-checked', String(b.dataset.w === state.win));
+    b.tabIndex = b.dataset.w === state.win ? 0 : -1;
+  });
 }
 
 function render() {
   if (!state.model) return;
+  hideTip();
   state.act = computeActivity();
   renderTop();
   renderTiles();
@@ -1303,6 +1422,7 @@ function render() {
 function setModel(m) {
   state.model = m;
   state.idx = buildIndex(m);
+  $('#model-status').hidden = true;
   const [level, scope] = fromHash();
   if (!state.initialized || !stillValid()) { state.level = level; state.scope = scope; state.initialized = true; }
   if (state.selected && !elementInfo(state.selected)) state.selected = null;
@@ -1319,18 +1439,36 @@ function stillValid() {
 async function poll() {
   try {
     const res = await fetch('api/model', { headers: state.etag ? { 'If-None-Match': state.etag } : {} });
-    if (res.status === 200) { state.etag = res.headers.get('ETag'); setModel(await res.json()); }
+    if (res.status !== 200 && res.status !== 304) throw new Error('Model unavailable');
+    if (res.status === 200) { setModel(await res.json()); state.etag = res.headers.get('ETag'); }
     $('#live').hidden = false;
-    $('#live').textContent = 'live';
+    $('#live').textContent = 'Live';
+    $('#live').classList.toggle('offline', false);
+    $('#live').title = 'Watching the repository for changes';
   } catch {
-    $('#live').textContent = 'offline';
+    $('#live').hidden = false;
+    $('#live').textContent = 'Offline';
+    $('#live').classList.toggle('offline', true);
+    $('#live').title = 'Connection lost. Retrying automatically; showing the last available scan.';
+    if (!state.model) {
+      $('#model-status').innerHTML = '<strong>Couldn’t load this repository</strong><span>Check that Carta is running. Retrying automatically…</span>';
+      $('#model-status').hidden = false;
+    }
   }
   setTimeout(poll, 3000);
 }
 
 function setupTop() {
+  $('.skip-link').onclick = (e) => { e.preventDefault(); $('#workspace').focus(); };
   document.querySelectorAll('#window button').forEach((b) => {
     b.onclick = () => { state.win = b.dataset.w; store.set('carta.window', state.win); render(); };
+    b.onkeydown = (e) => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+      e.preventDefault();
+      const buttons = [...document.querySelectorAll('#window button')], i = buttons.indexOf(b);
+      const next = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length;
+      buttons[next].click(); buttons[next].focus();
+    };
   });
   $('#theme').onclick = () => {
     const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
@@ -1342,6 +1480,8 @@ function setupTop() {
   window.addEventListener('popstate', () => { const [l, s] = fromHash(); navigate(l, s, { push: false }); });
   window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    if ($('#search-dialog').open || !state.model) return;
+    if (e.target.closest('input, textarea, [contenteditable="true"]')) return;
     if (state.focus) state.focus = null;
     else if (state.selected) state.selected = null;
     else if (state.level === 'component') { navigate('container', state.idx.contOf.get(state.scope).id); return; }
@@ -1353,6 +1493,7 @@ function setupTop() {
 setupTop();
 setupPanZoom();
 setupPanel();
+setupSearch();
 if (window.CARTA_MODEL) {
   setModel(window.CARTA_MODEL);
   const live = $('#live');

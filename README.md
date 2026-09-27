@@ -54,6 +54,13 @@ a few seconds. Pick the activity window at the top right: **Uncommitted**, **24h
 Click an element to see its stats, commits, hotspots, and dependencies in the side panel. Double-click
 (or **Open**) to zoom in. Click a commit to outline everything it touched. `Esc` goes back up.
 
+Use **Find in project** (`/` or `⌘/Ctrl K`) to jump to a component, file, or external system.
+The inspector's **Overview** shows size, active components, and dependencies; **Activity** shows
+commits and architecture changes for the selected period. The daily chart follows the same period,
+including a separate view of uncommitted changes. The map chooses a horizontal or vertical layout to
+fit the available space. The workspace is designed for desktop and laptop browsers, with the map
+and inspector kept side by side and the map controls always in view.
+
 ![Container view: components of the API, with a new component and a new dependency](docs/images/carta-container-view.png)
 
 ## How the code becomes C4
@@ -90,6 +97,7 @@ Agent detection relies on commit authors and `Co-authored-by` trailers.
 
 ```sh
 go test ./...
+node --test internal/server/web_test.cjs  # viewer behavior; Node 18+, no packages
 CARTA_WEB_DIR=internal/server/web go run ./cmd/carta serve .   # edit the viewer without rebuilding
 ```
 

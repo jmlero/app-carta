@@ -32,3 +32,7 @@ CARTA_WEB_DIR=internal/server/web go run ./cmd/carta serve .   # viewer served f
 - Detection tables (`known.go`) are data: extend them rather than adding special cases in code.
 - Add a test next to the code you change; `internal/scan/scan_test.go` builds small polyglot git repositories.
 - Check UI changes in both themes and at phone width (`?theme=light` / `?theme=dark` force a theme).
+
+<!--as:rules-->
+Project rules: read and follow @.agents/rules.md before starting any task.
+<!--/as:rules-->

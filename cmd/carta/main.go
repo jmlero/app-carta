@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jmlero/app-carta/internal/export"
@@ -26,7 +28,8 @@ const usage = `carta — a C4 map of your repository and what changed in it
 
 Usage:
   carta [path]                         open the live map (same as "carta serve")
-  carta serve   [path] [--port 4848] [--open]
+  carta serve   [path] [--host 127.0.0.1] [--port 4848] [--open]
+  carta serve   --projects /projects  choose among projects in a parent directory
   carta summary [path] [--since 7d]    text overview with recent activity
   carta json    [path]                 the model as JSON (for other tools)
   carta export likec4 [path] [-o architecture.c4]
@@ -34,6 +37,8 @@ Usage:
 
 Common flags:
   --days N      days of git history to read (default 90)
+
+Use serve --host 0.0.0.0 when running inside a container.
 `
 
 func main() {
@@ -90,27 +95,43 @@ func scanner(pos []string, days int) (*scan.Scanner, error) {
 
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	host := fs.String("host", "127.0.0.1", "host to listen on (0.0.0.0 for containers)")
 	port := fs.Int("port", 4848, "port to listen on")
+	projects := fs.String("projects", "", "parent directory of projects to choose from")
 	open := fs.Bool("open", false, "open the browser")
 	days := fs.Int("days", 90, "days of git history")
-	s, err := scanner(parse(fs, args), *days)
-	if err != nil {
-		return err
-	}
-	srv := server.New(s)
-	ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(*port))
-	if err != nil {
-		ln, err = net.Listen("tcp", "127.0.0.1:0")
+	pos := parse(fs, args)
+	var root string
+	var handler http.Handler
+	if *projects != "" {
+		if len(pos) != 0 {
+			return fmt.Errorf("cannot combine --projects with a project path")
+		}
+		srv, err := server.NewProjects(*projects, *days)
 		if err != nil {
 			return err
 		}
+		root, handler = srv.Root, srv.Handler()
+	} else {
+		s, err := scanner(pos, *days)
+		if err != nil {
+			return err
+		}
+		root, handler = s.Root, server.New(s).Handler()
+	}
+	ln, err := net.Listen("tcp", net.JoinHostPort(*host, strconv.Itoa(*port)))
+	if errors.Is(err, syscall.EADDRINUSE) {
+		ln, err = net.Listen("tcp", net.JoinHostPort(*host, "0"))
+	}
+	if err != nil {
+		return err
 	}
 	url := "http://" + ln.Addr().String()
-	log.Printf("carta: mapping %s\ncarta: open %s", s.Root, url)
+	log.Printf("carta: mapping %s\ncarta: open %s", root, url)
 	if *open {
 		openBrowser(url)
 	}
-	return http.Serve(ln, srv.Handler())
+	return http.Serve(ln, handler)
 }
 
 func runSummary(args []string) error {

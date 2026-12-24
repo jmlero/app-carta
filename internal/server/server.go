@@ -3,10 +3,12 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha1"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -26,7 +28,8 @@ var webFS embed.FS
 const minRescan = 2 * time.Second
 
 type Server struct {
-	scanner *scan.Scanner
+	scanner   *scan.Scanner
+	comparing chan struct{}
 
 	mu     sync.Mutex
 	body   []byte
@@ -34,17 +37,87 @@ type Server struct {
 	lastAt time.Time
 }
 
-func New(s *scan.Scanner) *Server { return &Server{scanner: s} }
+func New(s *scan.Scanner) *Server { return &Server{scanner: s, comparing: make(chan struct{}, 1)} }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.Handle("/", viewer())
+	mux.HandleFunc("/api/projects", func(w http.ResponseWriter, r *http.Request) { writeProjects(w, r, nil, false) })
+	mux.HandleFunc("/api/model", s.handleModel)
+	mux.HandleFunc("/api/versions", s.handleVersions)
+	mux.HandleFunc("/api/compare", s.handleCompare)
+	return mux
+}
+
+func viewer() http.Handler {
 	static, _ := fs.Sub(webFS, "web")
 	if dir := os.Getenv("CARTA_WEB_DIR"); dir != "" {
 		static = os.DirFS(dir) // live-edit the viewer during development
 	}
-	mux.Handle("/", http.FileServer(http.FS(static)))
-	mux.HandleFunc("/api/model", s.handleModel)
-	return mux
+	return http.FileServer(http.FS(static))
+}
+
+func (s *Server) handleVersions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		http.Error(w, "Use GET to read Git versions.", http.StatusMethodNotAllowed)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	v, err := s.scanner.Versions(ctx)
+	if err != nil {
+		s.historyError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	json.NewEncoder(w).Encode(v)
+}
+
+func (s *Server) handleCompare(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		http.Error(w, "Use GET to compare Git versions.", http.StatusMethodNotAllowed)
+		return
+	}
+	q := r.URL.Query()
+	if len(q["from"]) != 1 || len(q["to"]) != 1 {
+		http.Error(w, "Choose a From and To version.", http.StatusBadRequest)
+		return
+	}
+	// A single history request at a time bounds concurrent snapshot memory.
+	select {
+	case s.comparing <- struct{}{}:
+		defer func() { <-s.comparing }()
+	default:
+		http.Error(w, "A comparison is already loading. Try again shortly.", http.StatusTooManyRequests)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	c, err := s.scanner.Compare(ctx, q.Get("from"), q.Get("to"))
+	if err != nil {
+		s.historyError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	json.NewEncoder(w).Encode(c)
+}
+
+func (s *Server) historyError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, scan.ErrInvalidRevision), errors.Is(err, scan.ErrNoGitHistory):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.Is(err, scan.ErrComparisonTooLarge):
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		http.Error(w, "Loading Git history timed out. Try a smaller project.", http.StatusGatewayTimeout)
+	default:
+		log.Printf("Git comparison: %v", err)
+		http.Error(w, "Could not read this project's Git history.", http.StatusInternalServerError)
+	}
 }
 
 func (s *Server) handleModel(w http.ResponseWriter, r *http.Request) {

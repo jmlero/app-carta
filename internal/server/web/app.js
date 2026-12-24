@@ -18,6 +18,10 @@ const store = {
 
 const state = {
   model: null, idx: null, act: null, graph: null,
+  projects: [], projectMode: false, project: null,
+  modelRequest: null, versionsRequest: null, pollTimer: null,
+  liveModel: null, comparison: null, comparisonDiff: null, comparisonSide: null,
+  comparisonLimits: {}, comparisonLoading: false, comparisonRequest: null,
   level: 'system', scope: null,  // scope: container id (level container) or component id (level component)
   selected: null,                // element key: container/component/external id, "file:<path>"
   focus: null,                   // commit hash highlighted on the map
@@ -30,6 +34,12 @@ const state = {
 };
 
 // ---------------------------------------------------------------- utilities
+
+function apiURL(path, query = {}) {
+  const params = new URLSearchParams(query);
+  if (state.projectMode && state.project) params.set('project', state.project);
+  return path + (params.size ? '?' + params : '');
+}
 
 // now is the reference time: the scan time for a static snapshot, else the clock.
 const now = () => (window.CARTA_MODEL && state.model ? Date.parse(state.model.generatedAt) : Date.now());
@@ -136,6 +146,7 @@ function computeActivity() {
 
 // isNew tells whether an element did not exist at the start of the window.
 function isNew(key) {
+  if (state.comparisonSide) return state.comparisonSide === 'to' && versionChange(key) === 'added';
   const b = state.act.baseline;
   if (!b) return false;
   const { idx } = state;
@@ -217,9 +228,12 @@ function rollEdges(relations) {
 function buildGraph() {
   const { model, idx } = state;
   const edges = rollEdges(model.relations);
-  const base = state.act.baseline ? rollEdges(state.act.baseline.relations) : null;
-  for (const [k, e] of edges) e.isNew = !!base && !base.has(k);
-  const removed = base ? [...base.entries()].filter(([k]) => !edges.has(k)).map(([, e]) => e) : [];
+  const base = state.comparisonSide ? rollEdges(otherVersionRelations()) : state.act.baseline ? rollEdges(state.act.baseline.relations) : null;
+  for (const [k, e] of edges) {
+    e.isNew = !!base && !base.has(k) && state.comparisonSide !== 'from';
+    e.isRemoved = !!base && !base.has(k) && state.comparisonSide === 'from';
+  }
+  const removed = base && !state.comparisonSide ? [...base.entries()].filter(([k]) => !edges.has(k)).map(([, e]) => e) : [];
 
   if (state.level === 'system') {
     const nodes = model.containers.map((c) => ({ key: c.id, type: 'container', data: c, w: SIZE.container[0], h: SIZE.container[1] }));
@@ -584,7 +598,7 @@ function renderMap() {
   const svg = $('#map');
   svg.innerHTML = '';
   const defs = el('defs', {}, svg);
-  for (const [id, cls] of [['arrow', 'arrowhead'], ['arrow-hl', 'arrowhead-hl'], ['arrow-new', 'arrowhead-new']]) {
+  for (const [id, cls] of [['arrow', 'arrowhead'], ['arrow-hl', 'arrowhead-hl'], ['arrow-new', 'arrowhead-new'], ['arrow-removed', 'arrowhead-removed']]) {
     const mk = el('marker', { id, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' }, defs);
     el('path', { d: 'M0,1 L10,5 L0,9 z', class: cls }, mk);
   }
@@ -626,11 +640,12 @@ function renderGraph(root) {
   const nodeLayer = el('g', {}, root);
   for (const r of L.routes) {
     const cls = ['edge'];
-    if (r.implied && !r.e.isNew) cls.push('implied');
+    if (r.implied && !r.e.isNew && !r.e.isRemoved) cls.push('implied');
     if (r.e.isNew) cls.push('new');
+    if (r.e.isRemoved) cls.push('removed');
     const eg = el('g', { class: cls.join(' '), 'data-from': r.e.from, 'data-to': r.e.to }, edgeLayer);
     const d = curve(r.pts, L.horizontal);
-    const marker = r.e.isNew ? 'url(#arrow-new)' : 'url(#arrow)';
+    const marker = r.e.isNew ? 'url(#arrow-new)' : r.e.isRemoved ? 'url(#arrow-removed)' : 'url(#arrow)';
     el('path', { d, class: 'line', 'marker-end': marker, 'stroke-width': (1.2 + Math.min(2.3, Math.log2(r.e.weight) * 0.6)).toFixed(2) }, eg);
     el('path', { d, class: 'hitline' }, eg);
     eg.addEventListener('mouseenter', (ev) => { eg.querySelector('.line').setAttribute('marker-end', 'url(#arrow-hl)'); showTip(ev, edgeTip(r.e)); });
@@ -658,6 +673,8 @@ function focusSet() {
 function drawNode(parent, n, p, maxAdded, focus) {
   const { w, h } = p;
   const cls = ['node', n.type];
+  const change = versionChange(n.key);
+  if (change) cls.push('version-' + change);
   if (n.outside) cls.push('outside');
   if (n.type === 'external') cls.push('outside');
   if (n.data.role) cls.push('support');
@@ -698,11 +715,11 @@ function drawNode(parent, n, p, maxAdded, focus) {
     el('path', { d: ICONS[iconKey], class: 'icon', transform: `translate(${w - 30},${top - 13})` }, g);
     rightEdge = w - 36;
   }
-  if (fresh) {
-    const bw = 34;
-    const b = el('g', { class: 'badge', transform: `translate(${rightEdge - bw},${top - 12})` }, g);
+  if (fresh || change === 'removed') {
+    const bw = fresh ? 34 : 62;
+    const b = el('g', { class: 'badge' + (fresh ? '' : ' removed'), transform: `translate(${rightEdge - bw},${top - 12})` }, g);
     el('rect', { width: bw, height: 16, rx: 8 }, b);
-    text(b, bw / 2, 11.5, 'NEW', '', { 'text-anchor': 'middle' });
+    text(b, bw / 2, 11.5, fresh ? 'NEW' : 'REMOVED', '', { 'text-anchor': 'middle' });
     rightEdge -= bw + 6;
   }
   text(g, 16, top, fitText(kind.toUpperCase(), 10.5, 400, rightEdge - 16) , 'kind');
@@ -722,7 +739,7 @@ function drawNode(parent, n, p, maxAdded, focus) {
         el('rect', { x: mx, y: by - 2, width: Math.max(4, mw * share), height: 4, rx: 2, class: 'meter' }, g);
       }
     } else {
-      text(g, 16, by + 4, state.act.commits.length ? 'no changes in window' : 'no recent changes', 'quiet');
+      text(g, 16, by + 4, state.comparisonSide ? 'Git version snapshot' : state.act.commits.length ? 'no changes in window' : 'no recent changes', 'quiet');
     }
   }
   if (isLive(n.key)) {
@@ -769,7 +786,8 @@ function edgeTip(e) {
   const a = elementInfo(e.from), b = elementInfo(e.to);
   const what = state.idx.externals.has(e.to) ? 'calls' : 'depends on';
   return `<b>${esc(a?.name)}</b> ${what} <b>${esc(b?.name)}</b><div class="m">${e.weight} import${e.weight === 1 ? '' : 's'}</div>` +
-    (e.isNew ? `<div class="good">new ${esc(WINDOW_LABEL[state.win])}</div>` : '');
+    (e.isNew ? `<div class="good">${state.comparisonSide ? 'Added between versions' : 'new ' + esc(WINDOW_LABEL[state.win])}</div>` : '') +
+    (e.isRemoved ? '<div class="bad">Removed between versions</div>' : '');
 }
 
 // Code level: the files of one component as a treemap sized by LOC.
@@ -790,6 +808,8 @@ function renderTreemap(root) {
     const f = r.item.f, key = 'file:' + f.path;
     const d = deltaOf(key);
     const cls = ['tile-file'];
+    const change = versionChange(key);
+    if (change) cls.push('version-' + change);
     if (state.selected === key) cls.push('selected');
     if (focus && focus.has(key)) cls.push('touched');
     const g = el('g', { class: cls.join(' '), transform: `translate(${r.x + 2},${r.y + 2})`, tabindex: 0, role: 'button', 'aria-label': `${f.path}, ${fmt(f.loc)} lines of code. Enter to inspect.` }, root);
@@ -860,6 +880,11 @@ function squarify(items, rect) {
 
 function renderLegend() {
   const lg = $('#legend');
+  if (state.comparisonSide) {
+    lg.innerHTML = '<span class="good">Green = added in To</span><span class="bad">Red = removed from From</span>' +
+      (state.level === 'component' ? '<span>Blue = modified · tile size = LOC</span>' : '<span><i class="arrow"></i>depends on</span><span><i class="dash"></i>outside this scope</span>');
+    return;
+  }
   lg.innerHTML = `<span><i class="meter"></i>Lines added</span><span><i class="dot"></i>Uncommitted</span>` +
     (state.level === 'component' ? '<span>tile size = lines of code</span>' : '<span><i class="arrow"></i>depends on</span>' +
       (state.act.baseline ? '<span><i class="arrow new"></i>new dependency</span>' : '') + '<span><i class="dash"></i>outside this scope</span>');
@@ -1245,9 +1270,11 @@ function panelElement(key, isScope) {
 
   const loc = info.type === 'file' ? info.data.loc : info.stats.loc;
   const files = info.type === 'file' ? 1 : info.stats.files;
+  const fileThird = state.comparisonSide ? esc(versionChange(key) || 'unchanged') : fmt(d.commits);
   h += `<div class="facts"><div class="fact"><b>${compact(loc)}</b><span>lines of code</span></div>` +
     (info.type === 'file' ? `<div class="fact"><b>${info.data.test ? 'yes' : 'no'}</b><span>test file</span></div>` : `<div class="fact"><b>${fmt(files)}</b><span>files</span></div>`) +
-    `<div class="fact"><b>${info.type === 'file' ? fmt(d.commits) : pct(info.stats.testLoc, info.stats.loc)}</b><span>${info.type === 'file' ? 'commits' : 'test code'}</span></div></div>`;
+    `<div class="fact"><b>${info.type === 'file' ? fileThird : pct(info.stats.testLoc, info.stats.loc)}</b><span>${info.type === 'file' ? state.comparisonSide ? 'between versions' : 'commits' : 'test code'}</span></div></div>`;
+  if (state.comparisonSide) h += versionFacts(key);
 
   if (!isScope && (info.type === 'container' || info.type === 'component')) {
     h += `<div class="actions"><button type="button" class="btn primary" data-open="${esc(key)}">Open ${info.type === 'container' ? 'components' : 'files'} ›</button></div>`;
@@ -1393,14 +1420,255 @@ function setupSearch() {
   });
 }
 
+// ---------------------------------------------------------------- Git version comparison
+
+// Paths identify architecture across versions: a manifest rename can change
+// generated IDs without adding or removing the container or its components.
+function versionIndex(m) {
+  const idx = buildIndex(m), ids = new Map(), elements = new Map();
+  const add = (id, canonical, name, type, data) => {
+    ids.set(id, canonical); elements.set(canonical, { key: id, canonical, name, type, data });
+  };
+  for (const c of m.containers) {
+    add(c.id, 'container:' + c.path, c.name, 'container', c);
+    for (const comp of c.components) add(comp.id, 'component:' + JSON.stringify([c.path, comp.path]), comp.path || './', 'component', comp);
+  }
+  for (const e of m.externals) add(e.id, 'external:' + e.id, e.name, 'external', e);
+  const dependencies = new Map(), libraries = new Map();
+  for (const r of m.relations) {
+    const from = ids.get(r.from), to = ids.get(r.to);
+    if (!from || !to) continue;
+    const canonical = JSON.stringify([from, to]);
+    dependencies.set(canonical, { canonical, key: r.from, name: `${elements.get(from).name} → ${elements.get(to).name}`, value: r.weight, unit: 'imports' });
+  }
+  for (const c of m.containers) for (const lib of c.dependencies) {
+    const canonical = JSON.stringify([c.path, lib]);
+    libraries.set(canonical, { canonical, key: c.id, name: lib, scope: c.path || './' });
+  }
+  return { ...idx, ids, elements, dependencies, libraries };
+}
+
+function compareVersions(c) {
+  const from = versionIndex(c.from.model), to = versionIndex(c.to.model);
+  const changedPaths = new Set(c.files.map((f) => f.path));
+  const changedElement = (a, b) => a.data.name !== b.data.name || a.data.technology !== b.data.technology ||
+    ['loc', 'files', 'testLoc'].some((k) => a.data.stats?.[k] !== b.data.stats?.[k]) ||
+    (b.type === 'component' && b.data.files.some((f) => changedPaths.has(f.path))) ||
+    (b.type === 'container' && b.data.components.some((comp) => comp.files.some((f) => changedPaths.has(f.path))));
+  const changes = (before, after, changed) => {
+    const rows = [];
+    for (const [key, b] of after) {
+      const a = before.get(key);
+      if (a && !changed(a, b)) continue;
+      rows.push({ ...b, status: a ? 'modified' : 'added', side: 'to', before: a?.data?.stats?.loc ?? a?.value ?? 0, after: b.data?.stats?.loc ?? b.value ?? 0, unit: b.unit || (b.data?.stats ? 'LOC' : '') });
+    }
+    for (const [key, a] of before) if (!after.has(key)) rows.push({ ...a, status: 'removed', side: 'from', before: a.data?.stats?.loc ?? a.value ?? 0, after: 0, unit: a.unit || (a.data?.stats ? 'LOC' : '') });
+    return rows.sort((a, b) => a.name.localeCompare(b.name));
+  };
+  const elements = (index, type) => new Map([...index.elements].filter(([, e]) => e.type === type));
+  const diff = {
+    indexes: { from, to },
+    containers: changes(elements(from, 'container'), elements(to, 'container'), changedElement),
+    components: changes(elements(from, 'component'), elements(to, 'component'), changedElement),
+    externals: changes(elements(from, 'external'), elements(to, 'external'), (a, b) => a.data.name !== b.data.name || a.data.libraries.join('\0') !== b.data.libraries.join('\0')),
+    dependencies: changes(from.dependencies, to.dependencies, (a, b) => a.value !== b.value),
+    libraries: changes(from.libraries, to.libraries, () => false),
+    files: c.files.map((f) => ({ name: f.path, key: 'file:' + f.path, status: f.status, side: f.status === 'removed' ? 'from' : 'to', before: from.files.get(f.path)?.file.loc || 0, after: to.files.get(f.path)?.file.loc || 0, unit: 'LOC' })),
+  };
+  const a = c.from.model, b = c.to.model;
+  diff.metrics = [
+    ['Lines of code', a.totals.loc, b.totals.loc], ['Test code (LOC)', a.totals.testLoc, b.totals.testLoc],
+    ['Files', a.totals.files, b.totals.files], ['Containers', a.containers.length, b.containers.length],
+    ['Components', from.components.size, to.components.size], ['Dependencies', from.dependencies.size, to.dependencies.size],
+    ['External systems', a.externals.length, b.externals.length],
+  ].map(([label, before, after]) => ({ label, before, after }));
+  diff.elementChanges = new Map([...diff.containers, ...diff.components, ...diff.externals].map((r) => [r.canonical, r.status]));
+  diff.fileChanges = new Map(c.files.map((f) => [f.path, f.status]));
+  return diff;
+}
+
+function versionChange(key) {
+  if (!state.comparisonSide || !state.comparisonDiff) return null;
+  if (key.startsWith('file:')) return state.comparisonDiff.fileChanges.get(key.slice(5));
+  const canonical = state.comparisonDiff.indexes[state.comparisonSide].ids.get(key);
+  return state.comparisonDiff.elementChanges.get(canonical);
+}
+
+function otherVersionRelations() {
+  const { indexes } = state.comparisonDiff;
+  const current = indexes[state.comparisonSide], otherSide = state.comparisonSide === 'from' ? 'to' : 'from';
+  const other = indexes[otherSide];
+  return state.comparison[otherSide].model.relations.flatMap((r) => {
+    const from = current.elements.get(other.ids.get(r.from))?.key, to = current.elements.get(other.ids.get(r.to))?.key;
+    return from && to ? [{ from, to, weight: r.weight }] : [];
+  });
+}
+
+const signed = (n) => n > 0 ? '+' + fmt(n) : n < 0 ? '−' + fmt(-n) : '0';
+const deltaClass = (n) => n > 0 ? 'good' : n < 0 ? 'bad' : '';
+function versionFacts(key) {
+  const d = state.comparisonDiff;
+  const canonical = d.indexes[state.comparisonSide].ids.get(key);
+  const stats = (side) => key === 'system' ? state.comparison[side].model.totals
+    : key.startsWith('file:') ? { loc: d.indexes[side].files.get(key.slice(5))?.file.loc || 0 }
+    : d.indexes[side].elements.get(canonical)?.data.stats || { loc: 0, files: 0 };
+  const a = stats('from'), b = stats('to'), net = b.loc - a.loc;
+  return `<h3>Between selected versions</h3><p class="lede">${fmt(a.loc)} → ${fmt(b.loc)} LOC <span class="${deltaClass(net)}">(${signed(net)})</span>${a.files !== undefined ? ` · ${fmt(a.files)} → ${fmt(b.files)} files` : ''}</p>`;
+}
+
+const COMPARISON_GROUPS = { containers: 'Containers', components: 'Components', dependencies: 'Dependencies', externals: 'External systems', libraries: 'Declared libraries', files: 'Source files' };
+function comparisonRows(group) {
+  const rows = state.comparisonDiff[group], limit = state.comparisonLimits[group] || 50;
+  if (!rows.length) return '<p class="note">No changes.</p>';
+  return '<ul class="compare-rows">' + rows.slice(0, limit).map((r) =>
+    `<li><button type="button" data-compare-side="${r.side}" data-compare-key="${esc(r.key)}"><span class="change-label ${r.status}">${r.status}</span><span class="compare-item">${esc(r.name)}${r.scope ? `<small>${esc(r.scope)}</small>` : ''}</span><span class="compare-numbers">${r.unit ? `${fmt(r.before)} → ${fmt(r.after)} ${r.unit}` : ''}</span></button></li>`).join('') + '</ul>' +
+    (rows.length > limit ? `<button type="button" class="btn compare-more" data-compare-more="${group}">Show more (${fmt(rows.length - limit)} remaining)</button>` : '');
+}
+
+function comparisonHTML(c, diff) {
+  const revision = (side) => {
+    const r = c[side].revision;
+    return `<strong>${side === 'from' ? 'From' : 'To'} · ${esc(r.hash.slice(0, 7))}</strong><span>${esc(r.ref)} · ${esc(r.subject)} · ${new Date(r.time).toLocaleDateString('en-US')}</span>`;
+  };
+  return `<div class="compare-result-heading"><div class="compare-revisions"><div>${revision('from')}</div><div>${revision('to')}</div></div><div class="seg compare-map-switch" role="group" aria-label="Version shown on the map"><button type="button" data-compare-view="from">From map</button><button type="button" data-compare-view="to">To map</button></div></div>` +
+    '<div class="compare-grid"><div class="compare-metrics"><table><caption>Metrics at each commit · change = To − From</caption><thead><tr><th scope="col">Metric</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Change</th></tr></thead><tbody>' +
+    diff.metrics.map((r) => `<tr><th scope="row">${r.label}</th><td>${fmt(r.before)}</td><td>${fmt(r.after)}</td><td class="${deltaClass(r.after - r.before)}">${signed(r.after - r.before)}</td></tr>`).join('') +
+    '</tbody></table><p class="compare-footnote">Test code measures source lines, not execution coverage.</p></div><div class="compare-changes" aria-label="Changes between Git versions">' +
+    Object.entries(COMPARISON_GROUPS).map(([group, label]) => {
+      const rows = diff[group], count = (status) => rows.filter((r) => r.status === status).length;
+      return `<details ${group === 'components' && rows.length ? 'open' : ''}><summary>${label}<span><b class="good">+${count('added')}</b> <b class="bad">−${count('removed')}</b>${count('modified') ? ` · ${count('modified')} modified` : ''}</span></summary><div data-compare-group="${group}">${comparisonRows(group)}</div></details>`;
+    }).join('') + '</div></div>';
+}
+
+function renderComparison() {
+  const live = state.liveModel || state.model;
+  $('#comparison').hidden = !!window.CARTA_MODEL || !live.git?.head;
+  $('#compare-live').hidden = !state.comparisonSide;
+  $('.period').hidden = !!state.comparisonSide;
+  $('.overview').hidden = !!state.comparisonSide;
+  $('.panel-tabs').hidden = !!state.comparisonSide;
+  document.querySelectorAll('[data-compare-view]').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.compareView === state.comparisonSide));
+  });
+}
+
+function showComparison(side, key) {
+  if (!state.comparison) return;
+  state.comparisonSide = side;
+  state.selected = null; state.focus = null; state.panelTab = 'overview';
+  state.initialized = false; state.fitKey = null;
+  setModel(state.comparison[side].model);
+  $('#live').textContent = 'Git snapshot';
+  $('#live').classList.add('snapshot');
+  $('#live').title = `Map at ${state.comparison[side].revision.hash}`;
+  if (key?.startsWith('file:')) {
+    const file = state.idx.files.get(key.slice(5));
+    if (file) { navigate('component', file.comp.id); select(key); }
+  } else if (key && state.idx.containers.has(key)) navigate('container', key);
+  else if (key && state.idx.components.has(key)) { navigate('container', state.idx.contOf.get(key).id); select(key); }
+  else if (key && state.idx.externals.has(key)) { navigate('system', null); select(key); }
+}
+
+function returnToLive() {
+  state.comparisonRequest?.abort(); state.comparisonRequest = null; state.comparisonLoading = false;
+  state.comparisonSide = null; state.comparison = null; state.comparisonDiff = null;
+  state.selected = null; state.focus = null; state.panelTab = 'overview';
+  $('#compare-submit').disabled = false; $('#compare-results').hidden = true;
+  $('#compare-status').textContent = 'Choose suggestions or enter any local Git revision. Your working tree is unchanged.';
+  $('#compare-status').classList.toggle('bad', false);
+  state.initialized = false; state.fitKey = null;
+  $('#live').classList.remove('snapshot');
+  $('#live').textContent = $('#live').classList.contains('offline') ? 'Offline' : 'Live';
+  $('#live').title = 'Watching the repository for changes';
+  setModel(state.liveModel);
+}
+
+async function loadComparison() {
+  if (state.comparisonLoading) return;
+  state.comparisonLoading = true;
+  const controller = new AbortController(); state.comparisonRequest = controller;
+  $('#compare-submit').disabled = true;
+  $('#compare-live').hidden = false;
+  $('#compare-status').textContent = 'Reading the two Git versions…';
+  $('#compare-status').classList.toggle('bad', false);
+  try {
+    const query = new URLSearchParams({ from: $('#compare-from').value.trim(), to: $('#compare-to').value.trim() });
+    const res = await fetch(apiURL('api/compare', query), { signal: controller.signal });
+    if (!res.ok) throw new Error((await res.text()).trim() || 'Could not load these Git versions.');
+    const c = await res.json();
+    if (state.comparisonRequest !== controller) return;
+    state.comparison = c; state.comparisonDiff = compareVersions(c); state.comparisonLimits = {};
+    $('#compare-results').innerHTML = comparisonHTML(c, state.comparisonDiff);
+    $('#compare-results').hidden = false;
+    $('#compare-status').textContent = 'Comparison loaded. Switch maps or select a change to explore its version.';
+    showComparison('to');
+  } catch (err) {
+    if (state.comparisonRequest === controller) {
+      $('#compare-status').textContent = err.message || 'Could not load these Git versions.';
+      $('#compare-status').classList.toggle('bad', true);
+    }
+  } finally {
+    if (state.comparisonRequest === controller) {
+      state.comparisonRequest = null; state.comparisonLoading = false;
+      $('#compare-submit').disabled = false;
+      $('#compare-live').hidden = !state.comparisonSide;
+    }
+  }
+}
+
+async function loadVersions() {
+  state.versionsRequest?.abort();
+  const controller = new AbortController(); state.versionsRequest = controller;
+  try {
+    const res = await fetch(apiURL('api/versions'), { signal: controller.signal });
+    if (!res.ok) throw new Error((await res.text()).trim() || 'Could not read Git versions.');
+    const v = await res.json();
+    if (state.versionsRequest !== controller) return;
+    $('#git-versions').innerHTML = '<option value="HEAD">Current committed version</option>' +
+      v.refs.map((r) => `<option value="${esc(r.ref)}">${esc(r.ref.replace(/^refs\/(heads|tags|remotes)\//, ''))} · ${esc(r.hash.slice(0, 7))}</option>`).join('') +
+      v.commits.map((r) => `<option value="${esc(r.hash)}">${esc(r.hash.slice(0, 7))} · ${esc(r.subject)}</option>`).join('');
+    if (!$('#compare-from').value) $('#compare-from').value = v.commits[1]?.hash || v.commits[0]?.hash || 'HEAD';
+  } catch (err) {
+    if (state.versionsRequest === controller) {
+      $('#compare-status').textContent = err.message || 'Could not read Git versions.';
+      $('#compare-status').classList.toggle('bad', true);
+    }
+  } finally {
+    if (state.versionsRequest === controller) state.versionsRequest = null;
+  }
+}
+
+function setupComparison() {
+  $('#comparison').ontoggle = () => { if ($('#comparison').open) loadVersions(); };
+  $('#compare-form').onsubmit = (e) => { e.preventDefault(); loadComparison(); };
+  $('#compare-swap').onclick = () => {
+    const a = $('#compare-from'), b = $('#compare-to'); [a.value, b.value] = [b.value, a.value];
+  };
+  $('#compare-live').onclick = returnToLive;
+  $('#compare-results').onclick = (e) => {
+    const view = e.target.closest('[data-compare-view]');
+    if (view) { showComparison(view.dataset.compareView); return; }
+    const more = e.target.closest('[data-compare-more]');
+    if (more) {
+      const group = more.dataset.compareMore;
+      state.comparisonLimits[group] = (state.comparisonLimits[group] || 50) + 50;
+      $(`[data-compare-group="${group}"]`).innerHTML = comparisonRows(group);
+      return;
+    }
+    const row = e.target.closest('[data-compare-key]');
+    if (row) showComparison(row.dataset.compareSide, row.dataset.compareKey);
+  };
+}
+
 // ---------------------------------------------------------------- top bar & lifecycle
 
 function renderTop() {
   const m = state.model;
   document.title = m.system.name + ' · carta';
   $('#repo-name').textContent = m.system.name;
-  $('#repo-head').textContent = m.git ? m.git.branch || 'Detached HEAD' : '';
-  $('#repo-head').title = m.git ? `Revision ${m.git.head}` : '';
+  const revision = state.comparisonSide ? state.comparison[state.comparisonSide].revision : null;
+  $('#repo-head').textContent = revision ? `${state.comparisonSide === 'from' ? 'From' : 'To'} · ${revision.hash.slice(0, 7)}` : m.git ? m.git.branch || 'Detached HEAD' : '';
+  $('#repo-head').title = revision ? `${revision.ref} · ${revision.subject}` : m.git ? `Revision ${m.git.head}` : '';
   document.querySelectorAll('#window button').forEach((b) => {
     b.setAttribute('aria-checked', String(b.dataset.w === state.win));
     b.tabIndex = b.dataset.w === state.win ? 0 : -1;
@@ -1412,6 +1680,7 @@ function render() {
   hideTip();
   state.act = computeActivity();
   renderTop();
+  renderComparison();
   renderTiles();
   renderChart();
   renderCrumbs();
@@ -1422,6 +1691,7 @@ function render() {
 function setModel(m) {
   state.model = m;
   state.idx = buildIndex(m);
+  $('#search-open').disabled = false;
   $('#model-status').hidden = true;
   const [level, scope] = fromHash();
   if (!state.initialized || !stillValid()) { state.level = level; state.scope = scope; state.initialized = true; }
@@ -1437,15 +1707,26 @@ function stillValid() {
 }
 
 async function poll() {
+  clearTimeout(state.pollTimer);
+  state.modelRequest?.abort();
+  const controller = new AbortController(); state.modelRequest = controller;
   try {
-    const res = await fetch('api/model', { headers: state.etag ? { 'If-None-Match': state.etag } : {} });
+    const res = await fetch(apiURL('api/model'), { headers: state.etag ? { 'If-None-Match': state.etag } : {}, signal: controller.signal });
+    if (state.modelRequest !== controller) return;
     if (res.status !== 200 && res.status !== 304) throw new Error('Model unavailable');
-    if (res.status === 200) { setModel(await res.json()); state.etag = res.headers.get('ETag'); }
+    if (res.status === 200) {
+      const model = await res.json();
+      if (state.modelRequest !== controller) return;
+      state.liveModel = model;
+      if (!state.comparisonSide) setModel(state.liveModel);
+      state.etag = res.headers.get('ETag');
+    }
     $('#live').hidden = false;
-    $('#live').textContent = 'Live';
+    $('#live').textContent = state.comparisonSide ? 'Git snapshot' : 'Live';
     $('#live').classList.toggle('offline', false);
-    $('#live').title = 'Watching the repository for changes';
+    $('#live').title = state.comparisonSide ? `Map at ${state.comparison[state.comparisonSide].revision.hash}` : 'Watching the repository for changes';
   } catch {
+    if (state.modelRequest !== controller) return;
     $('#live').hidden = false;
     $('#live').textContent = 'Offline';
     $('#live').classList.toggle('offline', true);
@@ -1454,11 +1735,98 @@ async function poll() {
       $('#model-status').innerHTML = '<strong>Couldn’t load this repository</strong><span>Check that Carta is running. Retrying automatically…</span>';
       $('#model-status').hidden = false;
     }
+  } finally {
+    if (state.modelRequest === controller) {
+      state.modelRequest = null;
+      state.pollTimer = setTimeout(poll, 30000);
+    }
   }
-  setTimeout(poll, 3000);
+}
+
+function clearProject() {
+  for (const key of ['modelRequest', 'versionsRequest', 'comparisonRequest']) {
+    state[key]?.abort(); state[key] = null;
+  }
+  clearTimeout(state.pollTimer); state.pollTimer = null;
+  state.model = null; state.liveModel = null; state.idx = null; state.act = null; state.graph = null; state.size = null;
+  state.comparison = null; state.comparisonDiff = null; state.comparisonSide = null;
+  state.comparisonLoading = false; state.comparisonLimits = {};
+  state.selected = null; state.focus = null; state.panelTab = 'overview';
+  state.level = 'system'; state.scope = null; state.initialized = false; state.fitKey = null; state.etag = null;
+  state.view = { x: 0, y: 0, k: 1 };
+  if ($('#search-dialog').open) $('#search-dialog').close();
+  $('#search-input').value = ''; $('#search-count').textContent = '';
+  for (const key of ['#search-results', '#compare-results', '#git-versions', '#tiles', '#chart', '#map', '#panel', '#crumbs', '#legend']) $(key).innerHTML = '';
+  $('#search-open').disabled = true;
+  $('#compare-from').value = ''; $('#compare-to').value = 'HEAD';
+  $('#compare-submit').disabled = false; $('#compare-results').hidden = true; $('#compare-live').hidden = true;
+  $('#compare-status').textContent = 'Choose suggestions or enter any local Git revision. Your working tree is unchanged.';
+  $('#compare-status').classList.toggle('bad', false);
+  $('#comparison').open = false; $('#comparison').hidden = true;
+  $('.overview').hidden = true; $('.period').hidden = true; $('.panel-tabs').hidden = true;
+  $('#clear-selection').hidden = true; $('#repo-head').textContent = ''; $('#map-summary').textContent = '';
+  $('#live').hidden = true; $('#live').classList.remove('snapshot', 'offline');
+  $('#zoom-level').textContent = '100%';
+  hideTip();
+}
+
+async function switchProject(id, { push = true, preserveHash = false } = {}) {
+  clearProject();
+  const project = state.projects.find((p) => p.id === id);
+  state.project = project?.id || null;
+  $('#project-select').value = state.project || '';
+  $('#repo-name').textContent = project?.name || 'Repository overview';
+  document.title = project ? project.name + ' · carta' : 'carta';
+  $('#model-status').hidden = false;
+  if (!project) {
+    $('#model-status').innerHTML = state.projects.length
+      ? '<strong>Choose a project</strong><span>This project is unavailable. Select a project from the list above.</span>'
+      : '<strong>No projects found</strong><span>Add a project folder to the mounted directory, then reload this page.</span>';
+    return;
+  }
+  const url = new URL(location.href);
+  url.searchParams.set('project', project.id);
+  if (!preserveHash) url.hash = '';
+  history[push ? 'pushState' : 'replaceState'](null, '', url);
+  $('#model-status').innerHTML = '<strong>Reading your project…</strong><span>Building a picture of ' + esc(project.name) + '.</span>';
+  return poll();
+}
+
+async function loadProjects() {
+  $('#project-picker').hidden = true;
+  if (window.CARTA_MODEL) return;
+  try {
+    const res = await fetch('api/projects');
+    if (res.status === 404) return poll();
+    if (!res.ok) throw new Error('Projects unavailable');
+    const list = await res.json();
+    state.projectMode = !!list.multiProject;
+    if (!state.projectMode) return poll();
+    state.projects = list.projects;
+    $('#project-picker').hidden = false;
+    $('#project-select').disabled = !state.projects.length;
+    $('#project-select').innerHTML = '<option value="" disabled>' + (state.projects.length ? 'Choose a project' : 'No projects found') + '</option>' +
+      state.projects.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+    const requested = new URLSearchParams(location.search).get('project');
+    return switchProject(requested === null ? state.projects[0]?.id : requested, { push: false, preserveHash: true });
+  } catch {
+    $('#model-status').innerHTML = '<strong>Couldn’t read your projects</strong><span>Check that Carta is running. Retrying automatically…</span>';
+    $('#model-status').hidden = false;
+    state.pollTimer = setTimeout(loadProjects, 30000);
+  }
+}
+
+function restoreNavigation() {
+  if (state.projectMode) {
+    const requested = new URLSearchParams(location.search).get('project');
+    const project = requested === null ? state.projects[0]?.id : requested;
+    if (project !== state.project) return switchProject(project, { push: false, preserveHash: true });
+  }
+  if (state.model) { const [l, s] = fromHash(); navigate(l, s, { push: false }); }
 }
 
 function setupTop() {
+  $('#project-select').onchange = () => switchProject($('#project-select').value);
   $('.skip-link').onclick = (e) => { e.preventDefault(); $('#workspace').focus(); };
   document.querySelectorAll('#window button').forEach((b) => {
     b.onclick = () => { state.win = b.dataset.w; store.set('carta.window', state.win); render(); };
@@ -1477,7 +1845,7 @@ function setupTop() {
   };
   const saved = new URLSearchParams(location.search).get('theme') || store.get('carta.theme');
   if (saved === 'light' || saved === 'dark') document.documentElement.dataset.theme = saved;
-  window.addEventListener('popstate', () => { const [l, s] = fromHash(); navigate(l, s, { push: false }); });
+  window.addEventListener('popstate', restoreNavigation);
   window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if ($('#search-dialog').open || !state.model) return;
@@ -1491,6 +1859,7 @@ function setupTop() {
 }
 
 setupTop();
+setupComparison();
 setupPanZoom();
 setupPanel();
 setupSearch();
@@ -1501,4 +1870,4 @@ if (window.CARTA_MODEL) {
   live.classList.add('snapshot');
   live.textContent = 'snapshot · ' + new Date(window.CARTA_MODEL.generatedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   live.title = 'Static export; activity is relative to this time';
-} else poll();
+} else loadProjects();

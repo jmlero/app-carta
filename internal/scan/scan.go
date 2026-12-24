@@ -76,6 +76,34 @@ func (s *Scanner) Scan() (*model.Model, error) {
 		return nil, err
 	}
 
+	read := func(p string) []byte {
+		src, _ := os.ReadFile(filepath.Join(s.Root, p))
+		return src
+	}
+	m, conts, files, dirComp := s.buildModel(paths, read, s.analyze)
+	if inGit {
+		keep := func(p string) bool { return languageOf(p) != "" && !ignored(p) }
+		g, err := s.git.Collect(s.Root, s.Days, keep, DetectAgent)
+		if err == nil {
+			for ci := range g.Commits {
+				for i := range g.Commits[ci].Changes {
+					ch := &g.Commits[ci].Changes[i]
+					if f := files[ch.Path]; f != nil {
+						ch.Component = f.comp.ID
+					} else if comp := nearest(dirComp, path.Dir(ch.Path)); comp != nil {
+						ch.Component = comp.ID
+					}
+				}
+			}
+			m.Git = g
+		}
+		m.Baselines = s.baselines(conts, files, dirComp)
+	}
+	return m, nil
+}
+
+// buildModel uses the same detection rules for the worktree and Git snapshots.
+func (s *Scanner) buildModel(paths []string, read func(string) []byte, analyze func(string, string) *fileInfo) (*model.Model, []*container, map[string]*fileInfo, map[string]*model.Component) {
 	name := filepath.Base(s.Root)
 	m := &model.Model{
 		Version:     model.Version,
@@ -87,11 +115,11 @@ func (s *Scanner) Scan() (*model.Model, error) {
 		Relations:   []model.Relation{},
 	}
 
-	conts := s.containers(paths)
+	conts := s.containers(paths, read)
 	files := map[string]*fileInfo{}
 	for _, p := range paths {
 		if lang := languageOf(p); lang != "" {
-			fi := s.analyze(p, lang)
+			fi := analyze(p, lang)
 			fi.cont = owner(conts, p)
 			fi.cont.files = append(fi.cont.files, fi)
 			files[p] = fi
@@ -148,30 +176,12 @@ func (s *Scanner) Scan() (*model.Model, error) {
 		}
 	}
 
-	if inGit {
-		keep := func(p string) bool { return languageOf(p) != "" && !ignored(p) }
-		g, err := s.git.Collect(s.Root, s.Days, keep, DetectAgent)
-		if err == nil {
-			for ci := range g.Commits {
-				for i := range g.Commits[ci].Changes {
-					ch := &g.Commits[ci].Changes[i]
-					if f := files[ch.Path]; f != nil {
-						ch.Component = f.comp.ID
-					} else if comp := nearest(dirComp, path.Dir(ch.Path)); comp != nil {
-						ch.Component = comp.ID
-					}
-				}
-			}
-			m.Git = g
-		}
-		m.Baselines = s.baselines(conts, files, dirComp)
-	}
-	return m, nil
+	return m, conts, files, dirComp
 }
 
 // containers creates one container per directory holding a manifest, plus a
 // root container for sources outside any manifest.
-func (s *Scanner) containers(paths []string) []*container {
+func (s *Scanner) containers(paths []string, read func(string) []byte) []*container {
 	byDir := map[string]map[string][]byte{}
 	for _, p := range paths {
 		base := path.Base(p)
@@ -182,15 +192,7 @@ func (s *Scanner) containers(paths []string) []*container {
 		if byDir[dir] == nil {
 			byDir[dir] = map[string][]byte{}
 		}
-		src, _ := os.ReadFile(filepath.Join(s.Root, p))
-		byDir[dir][base] = src
-	}
-	read := func(p string) []byte {
-		src, err := os.ReadFile(filepath.Join(s.Root, p))
-		if err != nil {
-			return nil
-		}
-		return src
+		byDir[dir][base] = read(p)
 	}
 	var out []*container
 	if _, ok := byDir[""]; !ok {

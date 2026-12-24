@@ -31,7 +31,8 @@ CARTA_WEB_DIR=internal/server/web go run ./cmd/carta serve .   # viewer served f
 - Keep the viewer a single `app.js` + `style.css`; colors are CSS variables with light and dark values.
 - Detection tables (`known.go`) are data: extend them rather than adding special cases in code.
 - Add a test next to the code you change; `internal/scan/scan_test.go` builds small polyglot git repositories.
-- Check UI changes in both themes and at phone width (`?theme=light` / `?theme=dark` force a theme).
+- Carta is used only in desktop and laptop browsers. Phone and mobile layouts are outside the project scope.
+- Check UI changes in both themes at desktop and laptop widths (`?theme=light` / `?theme=dark` force a theme).
 
 <!--as:rules-->
 Project rules: read and follow @.agents/rules.md before starting any task.

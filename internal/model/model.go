@@ -121,3 +121,34 @@ type Change struct {
 	Deleted   int    `json:"deleted"`
 	New       bool   `json:"new,omitempty"`
 }
+
+// Revision identifies an immutable commit resolved from a local Git ref.
+type Revision struct {
+	Ref     string    `json:"ref"`
+	Hash    string    `json:"hash"`
+	Subject string    `json:"subject"`
+	Time    time.Time `json:"time"`
+}
+
+type Versions struct {
+	Refs    []Revision `json:"refs"`
+	Commits []Revision `json:"commits"`
+}
+
+type Snapshot struct {
+	Revision Revision `json:"revision"`
+	Model    *Model   `json:"model"`
+}
+
+// Comparison contains two full architectures, including elements that no
+// longer exist, and source-file changes between their exact commits.
+type Comparison struct {
+	From  Snapshot     `json:"from"`
+	To    Snapshot     `json:"to"`
+	Files []FileChange `json:"files"`
+}
+
+type FileChange struct {
+	Path   string `json:"path"`
+	Status string `json:"status"` // added | removed | modified
+}

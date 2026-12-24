@@ -14,6 +14,8 @@ agent) wrote them.
   detected from `Co-authored-by` trailers, so you can see how much of the code agents wrote.
 - **Architecture drift.** New components, new dependencies (green arrows), and removed dependencies
   since the start of the time window, reconstructed from git history.
+- **Compare Git versions.** Choose two commits, tags, or branches to compare architecture, files,
+  and metrics, and explore the map at either version.
 - **UI independent.** The scanner produces a plain JSON model; the web map, the terminal summary, and
   the [LikeC4](https://likec4.dev) export are just renderers of it.
 
@@ -27,6 +29,52 @@ go build -o carta ./cmd/carta
 
 Requires Go 1.24+ to build and `git` on the `PATH` at runtime (for activity; the map works without it).
 
+## Run with Podman
+
+Build one image from this checkout, then mount the parent folder containing your local projects:
+
+```sh
+podman build -t localhost/carta:latest .
+podman run -d --name carta --read-only --userns=keep-id \
+  --cap-drop=ALL --security-opt=no-new-privileges \
+  -p 127.0.0.1:4848:4848 \
+  -v "$HOME/personal/github:/projects:ro" \
+  localhost/carta:latest
+```
+
+Open **http://127.0.0.1:4848** and choose a repository from **Project**. Each immediate, non-hidden
+folder inside the mounted parent is available; linked folders are excluded. Switch projects in the
+browser while the same container keeps running. Each browser tab can explore a different project,
+including its own Git comparisons. Reload the page after adding a new project folder.
+
+Replace `$HOME/personal/github` with your projects' parent folder. The mount is read-only, including
+Git data; edits made on your computer still appear in the live viewer. Mount the complete repository
+with its `.git` directory for history and comparisons. Git worktrees whose `.git` file points outside
+the mounted folder need the referenced Git directory mounted at the path recorded in that file.
+On Linux with SELinux, use `:ro,z` for the volume if its labels prevent access. Podman's
+[volume options](https://docs.podman.io/en/latest/markdown/podman-run.1.html#volume-v-source-volume-host-dir-container-dir-options)
+describe read-only mounts and shared labels.
+
+The image includes Carta, the embedded viewer, and Git. It builds with Go 1.27.1 and runs as a
+non-root user. Git trusts repositories under `/projects` so mounted folders with a different owner
+retain their history. Source code and Git history stay in the mounted folder, outside the image.
+
+```sh
+podman stop carta
+podman start carta                 # reuse the same container and mount
+podman logs carta
+```
+
+You can also serve a parent folder without a container:
+
+```sh
+carta serve --projects "$HOME/personal/github"
+```
+
+Ordinary `carta serve [path]` continues to serve one project. `--host` controls the listen address
+(default `127.0.0.1`); the image binds `0.0.0.0` inside the container and the command above publishes
+the port on your computer's loopback interface.
+
 ## Use
 
 ```sh
@@ -38,8 +86,9 @@ carta export likec4 -o architecture.c4
 carta export html -o carta.html   # one self-contained file with the model embedded
 ```
 
-The map rescans while it is open: save a file, commit, or let an agent work, and the view updates within
-a few seconds. Pick the activity window at the top right: **Uncommitted**, **24h**, **7d**, **30d**, **90d**.
+The live viewer checks for project changes about every 30 seconds. Save a file, commit, or let an agent
+work, and the map updates at the next check. Pick the activity window at the top right: **Uncommitted**,
+**24h**, **7d**, **30d**, **90d**.
 
 | On the map | Meaning |
 | --- | --- |
@@ -58,8 +107,20 @@ Use **Find in project** (`/` or `⌘/Ctrl K`) to jump to a component, file, or e
 The inspector's **Overview** shows size, active components, and dependencies; **Activity** shows
 commits and architecture changes for the selected period. The daily chart follows the same period,
 including a separate view of uncommitted changes. The map chooses a horizontal or vertical layout to
-fit the available space. The workspace is designed for desktop and laptop browsers, with the map
-and inspector kept side by side and the map controls always in view.
+fit the available space. The workspace is designed for desktop and laptop browsers only, with the
+map and inspector kept side by side.
+
+Open **Compare Git versions** in the live viewer, choose **From** and **To**, and press **Compare**.
+Use a commit hash, tag, branch, or revision such as `HEAD~1`; suggestions include the latest 200
+commits and up to 1,000 local refs. Carta reads the selected commits directly from local Git objects.
+It does not check out another branch, change your working tree, run project code, or fetch a remote.
+
+The comparison shows before/after LOC, test LOC, file counts, containers, components, dependencies,
+and external systems, plus lists of added, removed, and modified elements. Test LOC measures the
+amount of test source code, not execution coverage. **From map** and **To map** switch snapshots;
+select a change to inspect its version. **Back to live project** returns to the latest scan. Live
+refreshes continue every 30 seconds without replacing the selected comparison. Git comparisons
+require the running server and are unavailable in standalone HTML exports.
 
 ![Container view: components of the API, with a new component and a new dependency](docs/images/carta-container-view.png)
 
@@ -93,13 +154,21 @@ This is a proof of concept. Import resolution is heuristic (regular expressions 
 dynamic imports and runtime wiring are invisible, and external systems are only found through known client libraries.
 Agent detection relies on commit authors and `Co-authored-by` trailers.
 
+Git version comparisons are bounded to 20,000 supported source files, 16 MiB per analyzed file, and
+256 MiB of analyzed file contents per version. Carta shows an error when a selected version exceeds
+these limits; the current project map remains available. Files and architecture are matched by
+path, so moves appear as removals and additions. Automatic component grouping can also change as
+the distribution of files changes.
+
 ## Development
 
 ```sh
 go test ./...
 node --test internal/server/web_test.cjs  # viewer behavior; Node 18+, no packages
+node scripts/podman-smoke.cjs            # integration; build the Podman image first
 CARTA_WEB_DIR=internal/server/web go run ./cmd/carta serve .   # edit the viewer without rebuilding
 ```
 
 The viewer is plain HTML, CSS and JavaScript in `internal/server/web/`, embedded into the binary. See
 [AGENTS.md](AGENTS.md) for the layout of the code.
+Requested work and its completion checklist are recorded in [docs/TODO.md](docs/TODO.md).

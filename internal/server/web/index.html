@@ -15,6 +15,7 @@
     <span>carta</span>
   </div>
   <span class="brand-caption">Repository explorer</span>
+  <label id="project-picker" class="project-picker" hidden><span>Project</span><select id="project-select" aria-label="Project"></select></label>
   <div class="spacer"></div>
   <button type="button" id="search-open" class="search-trigger" aria-label="Find in project" aria-haspopup="dialog">
     <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
@@ -41,6 +42,20 @@
   </div>
   </div>
 </div>
+
+<details id="comparison" class="comparison" hidden>
+  <summary>Compare Git versions <span>Commits, tags, or branches</span></summary>
+  <form id="compare-form" class="compare-form">
+    <label>From<input id="compare-from" list="git-versions" placeholder="Commit, tag, or branch" required maxlength="1024" autocomplete="off" spellcheck="false"></label>
+    <button type="button" id="compare-swap" class="icon-btn" aria-label="Swap From and To versions" title="Swap versions">⇄</button>
+    <label>To<input id="compare-to" list="git-versions" value="HEAD" placeholder="Commit, tag, or branch" required maxlength="1024" autocomplete="off" spellcheck="false"></label>
+    <datalist id="git-versions"></datalist>
+    <button type="submit" id="compare-submit" class="btn">Compare</button>
+    <button type="button" id="compare-live" class="btn" hidden>Back to live project</button>
+  </form>
+  <p id="compare-status" class="compare-status" role="status">Choose suggestions or enter any local Git revision. Your working tree is unchanged.</p>
+  <div id="compare-results" hidden></div>
+</details>
 
 <section class="overview" aria-label="Repository summary">
   <div class="tiles" id="tiles"></div>

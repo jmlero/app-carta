@@ -1,16 +1,14 @@
 package scan
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
-	"io"
 	"os/exec"
-	"path"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jmlero/app-carta/internal/model"
@@ -166,6 +164,12 @@ func (s *Scanner) Compare(ctx context.Context, from, to string) (result *model.C
 
 type treeFile struct{ hash, path string }
 
+// regularBlob tells files from symlinks and submodules in ls-tree fields
+// (mode, type, object).
+func regularBlob(f []string) bool {
+	return f[1] == "blob" && (f[0] == "100644" || f[0] == "100755")
+}
+
 func (s *Scanner) snapshot(ctx context.Context, hash string) (*model.Model, error) {
 	prefixOut, err := exec.CommandContext(ctx, "git", "-C", s.Root, "rev-parse", "--show-prefix").Output()
 	if err != nil {
@@ -185,11 +189,11 @@ func (s *Scanner) snapshot(ctx context.Context, hash string) (*model.Model, erro
 	for _, record := range bytes.Split(o, []byte{0}) {
 		meta, p, ok := strings.Cut(string(record), "\t")
 		fields := strings.Fields(meta)
-		if !ok || len(fields) != 3 || fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") || !strings.HasPrefix(p, prefix) {
+		if !ok || len(fields) != 3 || !regularBlob(fields) || !strings.HasPrefix(p, prefix) {
 			continue
 		}
 		p = strings.TrimPrefix(p, prefix)
-		if ignored(p) || (languageOf(p) == "" && manifestFiles[path.Base(p)] == "" && path.Base(p) != "tsconfig.json") {
+		if !relevant(p) {
 			continue
 		}
 		entries = append(entries, treeFile{hash: fields[2], path: p})
@@ -226,67 +230,36 @@ func (s *Scanner) snapshotFiles(ctx context.Context, entries []treeFile) (map[st
 	}
 	sort.Strings(hashes)
 	infos, raw := map[string]*fileInfo{}, map[string][]byte{}
-	if len(hashes) == 0 {
-		return infos, raw, nil
-	}
-	cmd := exec.CommandContext(ctx, "git", "-C", s.Root, "cat-file", "--batch")
-	cmd.Stdin = strings.NewReader(strings.Join(hashes, "\n") + "\n")
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, nil, err
-	}
-	defer func() {
-		if cmd.ProcessState == nil {
-			cmd.Process.Kill()
-			cmd.Wait()
-		}
-	}()
-	rd := bufio.NewReader(stdout)
 	total := int64(0)
-	for _, hash := range hashes {
+	var mu sync.Mutex
+	err := s.eachBlob(ctx, hashes, func(hash string, size int64) (bool, error) {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return false, err
 		}
-		header, err := rd.ReadString('\n')
-		if err != nil {
-			return nil, nil, err
-		}
-		fields := strings.Fields(header)
-		if len(fields) != 3 || fields[0] != hash || fields[1] != "blob" {
-			return nil, nil, errors.New("Git snapshot contains an unreadable object")
-		}
-		size, err := strconv.ParseInt(fields[2], 10, 64)
-		if err != nil || size < 0 {
-			return nil, nil, errors.New("Git snapshot contains an invalid object size")
-		}
-		if size > 16<<20 {
-			return nil, nil, ErrComparisonTooLarge
+		if size < 0 {
+			return false, errors.New("Git snapshot contains an unreadable object")
 		}
 		total += size * int64(len(byHash[hash]))
-		if total > 256<<20 {
-			return nil, nil, ErrComparisonTooLarge
+		if size > maxBlobSize || total > 256<<20 {
+			return false, ErrComparisonTooLarge
 		}
-		src := make([]byte, int(size))
-		if _, err := io.ReadFull(rd, src); err != nil {
-			return nil, nil, err
-		}
-		if _, err := rd.ReadByte(); err != nil {
-			return nil, nil, err
-		}
+		return true, nil
+	}, func(hash string, src []byte) {
 		for _, p := range byHash[hash] {
 			if lang := languageOf(p); lang != "" {
 				fi := analyzeSrc(p, lang, src)
+				mu.Lock()
 				infos[p] = &fi
+				mu.Unlock()
 			}
-			if manifestFiles[path.Base(p)] != "" || path.Base(p) == "tsconfig.json" {
+			if isManifest(p) {
+				mu.Lock()
 				raw[p] = src
+				mu.Unlock()
 			}
 		}
-	}
-	if err := cmd.Wait(); err != nil {
+	})
+	if err != nil {
 		return nil, nil, err
 	}
 	return infos, raw, nil

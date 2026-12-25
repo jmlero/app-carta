@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -49,9 +50,12 @@ type Scanner struct {
 	Days int    // git history window
 
 	mu        sync.Mutex
-	cache     map[string]cacheEntry
+	cache     map[string]*cacheEntry
 	blobs     map[string]*fileInfo // analysed git blobs by object id
 	structure map[string]*structure
+	revs      []baseRev // window starts found at revsAt, for revsHead
+	revsHead  string
+	revsAt    time.Time
 	git       gitstat.Collector
 }
 
@@ -63,41 +67,57 @@ func New(root string, days int) (*Scanner, error) {
 	if st, err := os.Stat(abs); err != nil || !st.IsDir() {
 		return nil, fmt.Errorf("%s is not a directory", root)
 	}
-	return &Scanner{Root: abs, Days: days, cache: map[string]cacheEntry{}, blobs: map[string]*fileInfo{}, structure: map[string]*structure{}}, nil
+	return &Scanner{Root: abs, Days: days, blobs: map[string]*fileInfo{}, structure: map[string]*structure{}}, nil
 }
 
 func (s *Scanner) Scan() (*model.Model, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	inGit := isGitRepo(s.Root)
-	paths, err := listFiles(s.Root, inGit)
+	paths, inGit, err := listFiles(s.Root)
 	if err != nil {
 		return nil, err
 	}
 
+	// Git history is independent of the files on disk.
+	var git *model.Git
+	var wg sync.WaitGroup
+	if inGit {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			keep := func(p string) bool { return languageOf(p) != "" && !ignored(p) }
+			git, _ = s.git.Collect(s.Root, s.Days, keep, DetectAgent)
+		}()
+	}
+	paths, infos := s.load(paths)
 	read := func(p string) []byte {
 		src, _ := os.ReadFile(filepath.Join(s.Root, p))
 		return src
 	}
-	m, conts, files, dirComp := s.buildModel(paths, read, s.analyze)
-	if inGit {
-		keep := func(p string) bool { return languageOf(p) != "" && !ignored(p) }
-		g, err := s.git.Collect(s.Root, s.Days, keep, DetectAgent)
-		if err == nil {
-			for ci := range g.Commits {
-				for i := range g.Commits[ci].Changes {
-					ch := &g.Commits[ci].Changes[i]
-					if f := files[ch.Path]; f != nil {
-						ch.Component = f.comp.ID
-					} else if comp := nearest(dirComp, path.Dir(ch.Path)); comp != nil {
-						ch.Component = comp.ID
-					}
+	m, conts, files, dirComp := s.buildModel(paths, read, func(p, _ string) *fileInfo { return infos[p] })
+	wg.Wait()
+	if git != nil {
+		// Commits are cached between scans; the model gets its own changes,
+		// mapped onto the current components.
+		for ci := range git.Commits {
+			changes := slices.Clone(git.Commits[ci].Changes)
+			for i := range changes {
+				ch := &changes[i]
+				if f := files[ch.Path]; f != nil {
+					ch.Component = f.comp.ID
+				} else if comp := nearest(dirComp, path.Dir(ch.Path)); comp != nil {
+					ch.Component = comp.ID
 				}
 			}
-			m.Git = g
+			git.Commits[ci].Changes = changes
 		}
-		m.Baselines = s.baselines(conts, files, dirComp)
+		m.Git = git
+		// Window starts move with the clock, but far slower than rescans.
+		if s.revsHead != git.Head || time.Since(s.revsAt) > revsMaxAge {
+			s.revs, s.revsHead, s.revsAt = s.baselineRevs(), git.Head, time.Now()
+		}
+		m.Baselines = s.baselines(s.revs, conts, files, dirComp)
 	}
 	return m, nil
 }
@@ -162,12 +182,7 @@ func (s *Scanner) buildModel(paths []string, read func(string) []byte, analyze f
 	}
 
 	r := &resolver{files: files, conts: conts, dirComp: dirComp}
-	r.buildIndexes()
-	for _, c := range conts {
-		if len(c.files) > 0 {
-			r.resolveContainer(c)
-		}
-	}
+	r.resolve()
 	m.Relations = r.relations()
 	m.Externals = r.externals()
 	for _, c := range conts {
@@ -245,29 +260,12 @@ func owner(conts []*container, p string) *container {
 	return best
 }
 
-func (s *Scanner) analyze(p, lang string) *fileInfo {
-	full := filepath.Join(s.Root, p)
-	st, err := os.Stat(full)
-	if err == nil {
-		if e, ok := s.cache[p]; ok && e.mod.Equal(st.ModTime()) && e.size == st.Size() {
-			fi := e.info
-			return &fi
-		}
-	}
-	src, _ := os.ReadFile(full)
-	fi := analyzeSrc(p, lang, src)
-	if st != nil {
-		s.cache[p] = cacheEntry{mod: st.ModTime(), size: st.Size(), info: fi}
-	}
-	return &fi
-}
-
 func analyzeSrc(p, lang string, src []byte) fileInfo {
 	fi := fileInfo{Path: p, Lang: lang, Test: isTest(p, lang), LOC: countLOC(src, lang)}
 	switch lang {
 	case langGo:
 		fi.GoPkg, fi.Imports = goImports(src)
-	case langTS, langJS:
+	case langTS, langJS, langSvelte, langVue:
 		fi.Imports = tsImports(src)
 	case langPy:
 		fi.PyImports = pyImports(src)
@@ -285,7 +283,10 @@ func describe(c *container, libs map[string]int) {
 		fw = findFramework(nil, libs)
 	}
 	if fw != nil {
-		tech, c.Shape = tech+" · "+fw.Name, fw.Shape
+		c.Shape = fw.Shape
+		if fw.Name != tech {
+			tech += " · " + fw.Name
+		}
 	} else {
 		for _, f := range c.files {
 			base := path.Base(f.Path)

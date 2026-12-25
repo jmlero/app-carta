@@ -11,10 +11,12 @@ import (
 )
 
 const (
-	langTS = "typescript"
-	langJS = "javascript"
-	langGo = "go"
-	langPy = "python"
+	langTS     = "typescript"
+	langJS     = "javascript"
+	langGo     = "go"
+	langPy     = "python"
+	langSvelte = "svelte"
+	langVue    = "vue"
 )
 
 // languageOf returns the supported language of a file, or "" when the file
@@ -34,6 +36,10 @@ func languageOf(p string) string {
 		return langGo
 	case ".py":
 		return langPy
+	case ".svelte":
+		return langSvelte
+	case ".vue":
+		return langVue
 	}
 	return ""
 }
@@ -51,17 +57,19 @@ func isTest(p, lang string) bool {
 		return strings.HasSuffix(base, "_test.go")
 	case langPy:
 		return strings.HasPrefix(base, "test_") || strings.HasSuffix(base, "_test.py") || base == "conftest.py"
-	case langTS, langJS:
+	case langTS, langJS, langSvelte, langVue:
 		return strings.Contains(base, ".test.") || strings.Contains(base, ".spec.")
 	}
 	return false
 }
 
+var cBlockEnd, htmlBlockEnd = []byte("*/"), []byte("-->")
+
 // countLOC counts non-blank lines that are not pure comments.
 func countLOC(src []byte, lang string) int {
 	n := 0
-	inBlock := false
-	for _, raw := range bytes.Split(src, []byte("\n")) {
+	var blockEnd []byte // closing marker of the block comment being skipped
+	for raw := range bytes.Lines(src) {
 		line := bytes.TrimSpace(raw)
 		if len(line) == 0 {
 			continue
@@ -72,10 +80,10 @@ func countLOC(src []byte, lang string) int {
 			}
 			continue
 		}
-		if inBlock {
-			if i := bytes.Index(line, []byte("*/")); i >= 0 {
-				inBlock = false
-				if len(bytes.TrimSpace(line[i+2:])) > 0 {
+		if blockEnd != nil {
+			if _, rest, ok := bytes.Cut(line, blockEnd); ok {
+				blockEnd = nil
+				if len(bytes.TrimSpace(rest)) > 0 {
 					n++
 				}
 			}
@@ -85,8 +93,14 @@ func countLOC(src []byte, lang string) int {
 			continue
 		}
 		if bytes.HasPrefix(line, []byte("/*")) {
-			if !bytes.Contains(line[2:], []byte("*/")) {
-				inBlock = true
+			if !bytes.Contains(line[2:], cBlockEnd) {
+				blockEnd = cBlockEnd
+			}
+			continue
+		}
+		if (lang == langSvelte || lang == langVue) && bytes.HasPrefix(line, []byte("<!--")) {
+			if !bytes.Contains(line[4:], htmlBlockEnd) {
+				blockEnd = htmlBlockEnd
 			}
 			continue
 		}

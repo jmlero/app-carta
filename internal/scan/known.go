@@ -6,34 +6,35 @@ import "strings"
 type knownSystem struct {
 	ID, Name, Kind string
 	Libs           []string
+	Engines        []string // for a generic client: the systems it may be talking to
 }
 
 var knownSystems = []knownSystem{
-	{"postgresql", "PostgreSQL", "database", []string{"pg", "postgres", "@neondatabase/serverless", "github.com/lib/pq", "github.com/jackc/pgx", "psycopg2", "psycopg", "asyncpg"}},
-	{"mysql", "MySQL", "database", []string{"mysql", "mysql2", "github.com/go-sql-driver/mysql", "pymysql", "MySQLdb"}},
-	{"sqlite", "SQLite", "database", []string{"sqlite3", "better-sqlite3", "bun:sqlite", "github.com/mattn/go-sqlite3", "modernc.org/sqlite", "aiosqlite"}},
-	{"mongodb", "MongoDB", "database", []string{"mongodb", "mongoose", "go.mongodb.org/mongo-driver", "pymongo", "motor"}},
-	{"redis", "Redis", "database", []string{"redis", "ioredis", "@upstash/redis", "github.com/redis/go-redis", "github.com/go-redis/redis", "bullmq"}},
-	{"sql", "SQL database", "database", []string{"@prisma/client", "drizzle-orm", "typeorm", "sequelize", "knex", "kysely", "gorm.io/gorm", "github.com/jmoiron/sqlx", "database/sql", "sqlalchemy", "sqlmodel", "peewee", "tortoise"}},
-	{"elasticsearch", "Elasticsearch", "database", []string{"@elastic/elasticsearch", "elasticsearch", "github.com/elastic/go-elasticsearch"}},
-	{"dynamodb", "DynamoDB", "database", []string{"@aws-sdk/client-dynamodb", "@aws-sdk/lib-dynamodb"}},
-	{"supabase", "Supabase", "system", []string{"@supabase/supabase-js", "supabase"}},
-	{"firebase", "Firebase", "system", []string{"firebase", "firebase-admin"}},
-	{"kafka", "Kafka", "queue", []string{"kafkajs", "github.com/segmentio/kafka-go", "github.com/confluentinc/confluent-kafka-go", "confluent_kafka", "kafka", "aiokafka"}},
-	{"rabbitmq", "RabbitMQ", "queue", []string{"amqplib", "pika", "aio_pika", "github.com/rabbitmq/amqp091-go", "github.com/streadway/amqp"}},
-	{"nats", "NATS", "queue", []string{"nats", "github.com/nats-io/nats.go"}},
-	{"anthropic", "Anthropic API", "system", []string{"@anthropic-ai/sdk", "@ai-sdk/anthropic", "anthropic", "github.com/anthropics/anthropic-sdk-go"}},
-	{"openai", "OpenAI API", "system", []string{"openai", "@ai-sdk/openai", "github.com/sashabaranov/go-openai", "github.com/openai/openai-go"}},
-	{"stripe", "Stripe", "system", []string{"stripe", "@stripe/stripe-js", "github.com/stripe/stripe-go"}},
-	{"aws", "AWS", "system", []string{"@aws-sdk", "aws-sdk", "boto3", "botocore", "aioboto3", "github.com/aws/aws-sdk-go", "github.com/aws/aws-sdk-go-v2"}},
-	{"gcp", "Google Cloud", "system", []string{"@google-cloud", "google.cloud", "cloud.google.com/go"}},
-	{"azure", "Azure", "system", []string{"@azure", "azure"}},
-	{"github", "GitHub API", "system", []string{"@octokit", "octokit", "github.com/google/go-github", "github"}},
-	{"slack", "Slack", "system", []string{"@slack", "slack_sdk", "slack_bolt", "github.com/slack-go/slack"}},
-	{"sentry", "Sentry", "system", []string{"@sentry", "sentry_sdk", "github.com/getsentry/sentry-go"}},
-	{"twilio", "Twilio", "system", []string{"twilio"}},
-	{"sendgrid", "SendGrid", "system", []string{"@sendgrid/mail", "sendgrid"}},
-	{"s3", "S3", "database", []string{"@aws-sdk/client-s3", "minio"}},
+	{"postgresql", "PostgreSQL", "database", []string{"pg", "postgres", "@neondatabase/serverless", "github.com/lib/pq", "github.com/jackc/pgx", "psycopg2", "psycopg", "asyncpg"}, nil},
+	{"mysql", "MySQL", "database", []string{"mysql", "mysql2", "github.com/go-sql-driver/mysql", "pymysql", "MySQLdb"}, nil},
+	{"sqlite", "SQLite", "database", []string{"sqlite3", "better-sqlite3", "bun:sqlite", "github.com/mattn/go-sqlite3", "modernc.org/sqlite", "aiosqlite"}, nil},
+	{"mongodb", "MongoDB", "database", []string{"mongodb", "mongoose", "go.mongodb.org/mongo-driver", "pymongo", "motor"}, nil},
+	{"redis", "Redis", "database", []string{"redis", "ioredis", "@upstash/redis", "github.com/redis/go-redis", "github.com/go-redis/redis", "bullmq"}, nil},
+	{"sql", "SQL database", "database", []string{"@prisma/client", "drizzle-orm", "typeorm", "sequelize", "knex", "kysely", "gorm.io/gorm", "github.com/jmoiron/sqlx", "database/sql", "sqlalchemy", "sqlmodel", "peewee", "tortoise"}, []string{"postgresql", "mysql", "sqlite"}},
+	{"elasticsearch", "Elasticsearch", "database", []string{"@elastic/elasticsearch", "elasticsearch", "github.com/elastic/go-elasticsearch"}, nil},
+	{"dynamodb", "DynamoDB", "database", []string{"@aws-sdk/client-dynamodb", "@aws-sdk/lib-dynamodb"}, nil},
+	{"supabase", "Supabase", "system", []string{"@supabase/supabase-js", "supabase"}, nil},
+	{"firebase", "Firebase", "system", []string{"firebase", "firebase-admin"}, nil},
+	{"kafka", "Kafka", "queue", []string{"kafkajs", "github.com/segmentio/kafka-go", "github.com/confluentinc/confluent-kafka-go", "confluent_kafka", "kafka", "aiokafka"}, nil},
+	{"rabbitmq", "RabbitMQ", "queue", []string{"amqplib", "pika", "aio_pika", "github.com/rabbitmq/amqp091-go", "github.com/streadway/amqp"}, nil},
+	{"nats", "NATS", "queue", []string{"nats", "github.com/nats-io/nats.go"}, nil},
+	{"anthropic", "Anthropic API", "system", []string{"@anthropic-ai/sdk", "@ai-sdk/anthropic", "anthropic", "github.com/anthropics/anthropic-sdk-go"}, nil},
+	{"openai", "OpenAI API", "system", []string{"openai", "@ai-sdk/openai", "github.com/sashabaranov/go-openai", "github.com/openai/openai-go"}, nil},
+	{"stripe", "Stripe", "system", []string{"stripe", "@stripe/stripe-js", "github.com/stripe/stripe-go"}, nil},
+	{"aws", "AWS", "system", []string{"@aws-sdk", "aws-sdk", "boto3", "botocore", "aioboto3", "github.com/aws/aws-sdk-go", "github.com/aws/aws-sdk-go-v2"}, nil},
+	{"gcp", "Google Cloud", "system", []string{"@google-cloud", "google.cloud", "cloud.google.com/go"}, nil},
+	{"azure", "Azure", "system", []string{"@azure", "azure"}, nil},
+	{"github", "GitHub API", "system", []string{"@octokit", "octokit", "github.com/google/go-github", "github"}, nil},
+	{"slack", "Slack", "system", []string{"@slack", "slack_sdk", "slack_bolt", "github.com/slack-go/slack"}, nil},
+	{"sentry", "Sentry", "system", []string{"@sentry", "sentry_sdk", "github.com/getsentry/sentry-go"}, nil},
+	{"twilio", "Twilio", "system", []string{"twilio"}, nil},
+	{"sendgrid", "SendGrid", "system", []string{"@sendgrid/mail", "sendgrid"}, nil},
+	{"s3", "S3", "database", []string{"@aws-sdk/client-s3", "minio"}, nil},
 }
 
 // matchSystem finds the external system behind an import, most specific
@@ -83,7 +84,7 @@ var frameworks = []framework{
 	{"commander", "Commander", "cli"}, {"yargs", "yargs", "cli"},
 }
 
-var languageNames = map[string]string{langTS: "TypeScript", langJS: "JavaScript", langGo: "Go", langPy: "Python"}
+var languageNames = map[string]string{langTS: "TypeScript", langJS: "JavaScript", langGo: "Go", langPy: "Python", langSvelte: "Svelte", langVue: "Vue"}
 
 // agentMarkers detect coding agents in commit authors and Co-authored-by trailers.
 var agentMarkers = []struct{ Marker, Name string }{

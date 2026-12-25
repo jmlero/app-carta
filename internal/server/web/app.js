@@ -5,7 +5,7 @@ const NS = 'http://www.w3.org/2000/svg';
 const DAY = 864e5;
 const WINDOWS = { now: 0, '1d': 1, '7d': 7, '30d': 30, '90d': 90 };
 const WINDOW_LABEL = { now: 'uncommitted', '1d': 'last 24h', '7d': 'last 7 days', '30d': 'last 30 days', '90d': 'last 90 days' };
-const LANG = { typescript: 'TypeScript', javascript: 'JavaScript', go: 'Go', python: 'Python' };
+const LANG = { typescript: 'TypeScript', javascript: 'JavaScript', go: 'Go', python: 'Python', svelte: 'Svelte', vue: 'Vue' };
 const SIZE = {
   container: [244, 108], component: [228, 100], outside: [204, 90], external: [192, 88],
 };
@@ -25,6 +25,8 @@ const state = {
   level: 'system', scope: null,  // scope: container id (level container) or component id (level component)
   selected: null,                // element key: container/component/external id, "file:<path>"
   focus: null,                   // commit hash highlighted on the map
+  cycle: null,                   // element keys of the dependency cycle highlighted on the map
+  hover: null,                   // node under the pointer
   panelTab: 'overview',
   win: WINDOWS[store.get('carta.window')] !== undefined ? store.get('carta.window') : '7d',
   view: { x: 0, y: 0, k: 1 },
@@ -84,6 +86,15 @@ function fitText(str, px, weight, maxW) {
     if (measure.measureText(cand).width <= maxW) lo = mid; else hi = mid - 1;
   }
   return fromStart ? '…' + str.slice(str.length - lo) : str.slice(0, lo) + '…';
+}
+// tailText shortens a path to its last folders, which tell siblings apart.
+function tailText(str, px, weight, maxW) {
+  const parts = str.split('/');
+  for (let i = 0; i < parts.length; i++) {
+    const cand = (i ? '…/' : '') + parts.slice(i).join('/');
+    if (textWidth(cand, px, weight) <= maxW) return cand;
+  }
+  return fitText(parts[parts.length - 1], px, weight, maxW);
 }
 function textWidth(str, px, weight) {
   measure.font = `${weight} ${px}px system-ui, -apple-system, "Segoe UI", sans-serif`;
@@ -218,11 +229,33 @@ function rollEdges(relations) {
     if (c && to === c.id && inside.has(from)) continue; // importing its own package by name
     if (c && !inside.has(from) && !inside.has(to)) continue;
     const k = from + '\u0000' + to;
-    const e = edges.get(k) || { from, to, weight: 0 };
+    const e = edges.get(k) || { from, to, weight: 0, tests: 0 };
     e.weight += r.weight;
+    e.tests += r.tests || 0;
     edges.set(k, e);
   }
   return edges;
+}
+
+// findCycles returns groups of elements that all depend on each other,
+// directly or not (Tarjan's strongly connected components). Imports made only
+// by tests do not couple the product, so they do not count.
+function findCycles(nodes, edges) {
+  const out = new Map(nodes.map((n) => [n.key, []]));
+  for (const e of edges) if (e.weight > e.tests && out.has(e.from) && out.has(e.to)) out.get(e.from).push(e.to);
+  const index = new Map(), low = new Map(), open = [], cycles = [];
+  const visit = (k) => {
+    index.set(k, index.size); low.set(k, index.get(k)); open.push(k);
+    for (const t of out.get(k)) {
+      if (!index.has(t)) { visit(t); low.set(k, Math.min(low.get(k), low.get(t))); }
+      else if (open.includes(t)) low.set(k, Math.min(low.get(k), index.get(t)));
+    }
+    if (low.get(k) !== index.get(k)) return;
+    const group = open.splice(open.indexOf(k));
+    if (group.length > 1) cycles.push(group.sort());
+  };
+  for (const n of nodes) if (!index.has(n.key)) visit(n.key);
+  return cycles.sort((a, b) => b.length - a.length);
 }
 
 function buildGraph() {
@@ -269,7 +302,6 @@ function buildGraph() {
 // ---------------------------------------------------------------- layered layout
 
 function layout(nodes, edges) {
-  const V_GAP = 64;
   const inner = nodes.filter((n) => !n.pin);
   const innerKeys = new Set(inner.map((n) => n.key));
   const out = new Map(inner.map((n) => [n.key, []]));
@@ -489,7 +521,8 @@ function layout(nodes, edges) {
     }
   }
 
-  // Vertical positions.
+  // Vertical positions. Deep graphs use tighter rows, to stay readable.
+  const V_GAP = Math.max(40, Math.min(64, 76 - 6 * layers.length));
   let minX = Infinity, maxX = -Infinity;
   for (const it of items.values()) { minX = Math.min(minX, it.x - it.w / 2); maxX = Math.max(maxX, it.x + it.w / 2); }
   let y = 0;
@@ -603,19 +636,40 @@ function renderMap() {
     el('path', { d: 'M0,1 L10,5 L0,9 z', class: cls }, mk);
   }
   const vp = el('g', { class: 'viewport' }, svg);
-  const inner = el('g', { class: 'fade-in' }, vp);
+  const inner = el('g', { class: 'view' }, vp);
   let size;
   if (state.level === 'component') size = renderTreemap(inner);
   else size = renderGraph(inner);
   state.size = size;
   const key = state.level + '|' + state.scope + '|' + size.key;
-  if (key !== state.fitKey) { state.fitKey = key; fit(); } else applyView();
+  if (key !== state.fitKey) { state.fitKey = key; inner.classList.add('fade-in'); fit(); } else applyView();
+  state.hover = null;
+  syncMap();
   renderLegend();
+}
+
+// syncMap shows the selection and highlights on the map already drawn.
+function syncMap() {
+  const root = $('#map .view');
+  if (!root) return;
+  const focus = focusSet(), cycle = state.cycle && new Set(state.cycle);
+  root.classList.toggle('dimmed', !!(focus || cycle));
+  for (const n of root.querySelectorAll('[data-key]')) {
+    const key = n.dataset.key, touched = !!focus?.has(key);
+    n.classList.toggle('selected', state.selected === key);
+    n.classList.toggle('touched', touched);
+    n.classList.toggle('hl', touched || !!cycle?.has(key));
+  }
+  for (const e of root.querySelectorAll('.edge')) e.classList.toggle('hl', !!cycle?.has(e.dataset.from) && cycle.has(e.dataset.to));
+  if (state.hover) highlight(state.hover);
 }
 
 function renderGraph(root) {
   const g = buildGraph();
+  g.cycles = findCycles(g.nodes, g.edges);
   state.graph = g;
+  $('#map-summary').textContent = `${g.nodes.length} elements · ${g.edges.length} dependencies` +
+    (g.cycles.length ? ` · ${g.cycles.length} cycle${g.cycles.length === 1 ? '' : 's'}` : '');
   if (!g.nodes.length) {
     text(root, 0, 0, 'No TypeScript, Go or Python sources found.', 'empty-state');
     return { width: 400, height: 40, key: 'empty' };
@@ -635,7 +689,6 @@ function renderGraph(root) {
     t.appendChild(Object.assign(document.createElementNS(NS, 'tspan'), { textContent: '  ' + g.boundary.kind })).setAttribute('class', 'bkind');
   }
   const maxAdded = Math.max(1, ...g.nodes.map((n) => (n.type === 'external' ? 0 : deltaOf(n.key).added)));
-  const focus = focusSet();
   const edgeLayer = el('g', {}, root);
   const nodeLayer = el('g', {}, root);
   for (const r of L.routes) {
@@ -652,8 +705,7 @@ function renderGraph(root) {
     eg.addEventListener('mousemove', moveTip);
     eg.addEventListener('mouseleave', () => { eg.querySelector('.line').setAttribute('marker-end', marker); hideTip(); });
   }
-  for (const n of g.nodes) drawNode(nodeLayer, n, L.pos.get(n.key), maxAdded, focus);
-  if (focus) root.classList.add('dimmed');
+  for (const n of g.nodes) drawNode(nodeLayer, n, L.pos.get(n.key), maxAdded);
   root.classList.add('hide-implied'); // implied edges appear when a node is highlighted
   return { width: L.width, height: L.height + 20, top: inner.length ? -46 : 0, key: L.horizontal + ':' + g.nodes.map((n) => n.key).join(',') };
 }
@@ -670,7 +722,7 @@ function focusSet() {
   return s;
 }
 
-function drawNode(parent, n, p, maxAdded, focus) {
+function drawNode(parent, n, p, maxAdded) {
   const { w, h } = p;
   const cls = ['node', n.type];
   const change = versionChange(n.key);
@@ -678,8 +730,6 @@ function drawNode(parent, n, p, maxAdded, focus) {
   if (n.outside) cls.push('outside');
   if (n.type === 'external') cls.push('outside');
   if (n.data.role) cls.push('support');
-  if (state.selected === n.key) cls.push('selected');
-  if (focus && focus.has(n.key)) cls.push('touched', 'hl');
   const g = el('g', { class: cls.join(' '), transform: `translate(${p.x.toFixed(1)},${p.y.toFixed(1)})`, 'data-key': n.key, tabindex: 0, role: 'button', 'aria-label': `${n.data.name}, ${n.type}. Enter to inspect.` }, parent);
   const d = n.type === 'external' ? blank() : deltaOf(n.key);
   const share = d.added / maxAdded;
@@ -700,7 +750,7 @@ function drawNode(parent, n, p, maxAdded, focus) {
     stats = 'via ' + n.data.libraries.map(shortLib).join(', ');
   } else if (n.type === 'container') {
     kind = n.outside ? 'Container' : 'Container · ' + n.data.technology;
-    stats = `${compact(n.data.stats.loc)} LOC · ${fmt(n.data.stats.files)} files`;
+    stats = `${compact(n.data.stats.loc)} LOC · ${fmt(n.data.stats.files)} file${n.data.stats.files === 1 ? '' : 's'}`;
     const nc = n.data.components.length;
     if (!n.outside && nc) stats += ` · ${nc} component${nc === 1 ? '' : 's'}`;
   } else {
@@ -722,8 +772,9 @@ function drawNode(parent, n, p, maxAdded, focus) {
     text(b, bw / 2, 11.5, fresh ? 'NEW' : 'REMOVED', '', { 'text-anchor': 'middle' });
     rightEdge -= bw + 6;
   }
-  text(g, 16, top, fitText(kind.toUpperCase(), 10.5, 400, rightEdge - 16) , 'kind');
+  text(g, 16, top, fitText(kind.toUpperCase(), 11, 400, rightEdge - 22), 'kind'); // measured wider to allow for letter spacing
   text(g, 16, top + 22, fitText(name, 15, 650, w - 32), 'name');
+  text(g, w / 2, h / 2 + (isDb ? 14 : 6), tailText(name, 28, 650, w - 24), 'far-name', { 'text-anchor': 'middle', 'aria-hidden': 'true' });
   text(g, 16, top + 40, fitText(stats, 12, 400, w - 32), 'stats');
 
   if (n.type !== 'external' && !n.outside) {
@@ -757,8 +808,9 @@ function drawNode(parent, n, p, maxAdded, focus) {
 }
 
 function highlight(key) {
-  const root = $('#map .fade-in');
-  if (!root || state.focus) return;
+  const root = $('#map .view');
+  state.hover = key;
+  if (!root || state.focus || state.cycle) return;
   root.querySelectorAll('.hl').forEach((x) => x.classList.remove('hl'));
   if (!key) { root.classList.remove('dimmed'); return; }
   root.classList.add('dimmed');
@@ -785,7 +837,7 @@ function nodeTip(n, d) {
 function edgeTip(e) {
   const a = elementInfo(e.from), b = elementInfo(e.to);
   const what = state.idx.externals.has(e.to) ? 'calls' : 'depends on';
-  return `<b>${esc(a?.name)}</b> ${what} <b>${esc(b?.name)}</b><div class="m">${e.weight} import${e.weight === 1 ? '' : 's'}</div>` +
+  return `<b>${esc(a?.name)}</b> ${what} <b>${esc(b?.name)}</b><div class="m">${e.weight} import${e.weight === 1 ? '' : 's'}${e.tests ? e.tests === e.weight ? ', only in tests' : `, ${e.tests} in tests` : ''}</div>` +
     (e.isNew ? `<div class="good">${state.comparisonSide ? 'Added between versions' : 'new ' + esc(WINDOW_LABEL[state.win])}</div>` : '') +
     (e.isRemoved ? '<div class="bad">Removed between versions</div>' : '');
 }
@@ -794,6 +846,7 @@ function edgeTip(e) {
 function renderTreemap(root) {
   const comp = state.idx.components.get(state.scope);
   const canvas = $('#canvas');
+  $('#map-summary').textContent = `${comp.files.length} file${comp.files.length === 1 ? '' : 's'} · sized by lines of code`;
   const W = 1000, H = Math.round(W * Math.min(0.9, Math.max(0.45, (canvas.clientHeight - 100) / Math.max(1, canvas.clientWidth - 80))));
   const files = [...comp.files].sort((a, b) => b.loc - a.loc);
   const rects = squarify(files.map((f) => ({ f, v: Math.max(1, f.loc) })), { x: 0, y: 0, w: W, h: H });
@@ -803,20 +856,16 @@ function renderTreemap(root) {
   const t = text(b, -4, -22, comp.name, 'bname');
   t.appendChild(Object.assign(document.createElementNS(NS, 'tspan'), { textContent: `  Component · ${LANG[comp.language] || comp.language} · in ${cont.name}` })).setAttribute('class', 'bkind');
   const maxAdded = Math.max(1, ...files.map((f) => deltaOf('file:' + f.path).added));
-  const focus = focusSet();
   for (const r of rects) {
     const f = r.item.f, key = 'file:' + f.path;
     const d = deltaOf(key);
     const cls = ['tile-file'];
     const change = versionChange(key);
     if (change) cls.push('version-' + change);
-    if (state.selected === key) cls.push('selected');
-    if (focus && focus.has(key)) cls.push('touched');
-    const g = el('g', { class: cls.join(' '), transform: `translate(${r.x + 2},${r.y + 2})`, tabindex: 0, role: 'button', 'aria-label': `${f.path}, ${fmt(f.loc)} lines of code. Enter to inspect.` }, root);
+    const g = el('g', { class: cls.join(' '), transform: `translate(${r.x + 2},${r.y + 2})`, 'data-key': key, tabindex: 0, role: 'button', 'aria-label': `${f.path}, ${fmt(f.loc)} lines of code. Enter to inspect.` }, root);
     const w = Math.max(0, r.w - 4), h = Math.max(0, r.h - 4);
     el('rect', { width: w, height: h, rx: 8, class: 'bg' }, g);
     if (d.added) el('rect', { width: w, height: h, rx: 8, class: 'tint', fill: 'var(--heat)', 'fill-opacity': (0.05 + 0.2 * Math.sqrt(d.added / maxAdded)).toFixed(3), 'pointer-events': 'none' }, g);
-    if (focus && !focus.has(key)) g.setAttribute('opacity', 0.35);
     const name = f.path.slice(comp.path ? comp.path.length + 1 : 0);
     if (w > 56 && h > 30) {
       text(g, 10, 20, fitText(name, 12.5, 600, w - 20), 'fname');
@@ -895,6 +944,7 @@ function renderLegend() {
 function applyView() {
   const vp = $('#map .viewport');
   if (vp) vp.setAttribute('transform', `translate(${state.view.x.toFixed(1)},${state.view.y.toFixed(1)}) scale(${state.view.k.toFixed(4)})`);
+  $('#map').classList.toggle('far', state.view.k < 0.58); // details give way to large names
   $('#zoom-level').textContent = Math.round(state.view.k * 100) + '%';
 }
 
@@ -956,7 +1006,7 @@ function setupPanZoom() {
     setTimeout(() => { state.dragged = false; }, 0);
   });
   window.addEventListener('pointercancel', () => { start = null; svg.classList.remove('panning'); });
-  svg.addEventListener('click', () => { if (!state.dragged && (state.selected || state.focus)) { state.selected = null; state.focus = null; render(); } });
+  svg.addEventListener('click', () => { if (!state.dragged && (state.selected || state.focus || state.cycle)) clearSelection(); });
   $('#zoom-in').onclick = () => zoomAt(svg.clientWidth / 2, svg.clientHeight / 2, 1.25);
   $('#zoom-out').onclick = () => zoomAt(svg.clientWidth / 2, svg.clientHeight / 2, 0.8);
   $('#fit').onclick = fit;
@@ -981,6 +1031,7 @@ function navigate(level, scope, { select: sel = null, push = true } = {}) {
   state.level = level;
   state.scope = scope;
   state.selected = sel;
+  state.cycle = null;
   if (push) {
     const hash = level === 'system' ? '#/' : '#/' + encodeURIComponent(scope);
     if (location.hash !== hash) history.pushState(null, '', hash);
@@ -1000,7 +1051,7 @@ function drill(key) {
 function select(key) {
   const info = elementInfo(key);
   if (!info) return;
-  state.focus = null;
+  state.focus = null; state.cycle = null;
   state.panelTab = 'overview';
   if (info.type === 'container' && state.level !== 'system' && state.scope !== key) { navigate('system', null, { select: key }); return; }
   if (info.type === 'component' && state.level === 'system') { navigate('container', state.idx.contOf.get(key).id, { select: key }); return; }
@@ -1008,7 +1059,12 @@ function select(key) {
   if (info.type === 'component' && state.level === 'container' && state.idx.contOf.get(key).id !== state.scope) { navigate('container', state.idx.contOf.get(key).id, { select: key }); return; }
   if (info.type === 'file' && !(state.level === 'component' && state.scope === info.comp.id)) { navigate('component', info.comp.id, { select: key }); return; }
   state.selected = state.selected === key ? null : key;
-  render();
+  renderSelection();
+}
+
+function clearSelection() {
+  state.selected = null; state.focus = null; state.cycle = null;
+  renderSelection();
 }
 
 function fromHash() {
@@ -1032,12 +1088,6 @@ function renderCrumbs() {
     (i ? '<span class="sep">›</span>' : '') +
     `<button type="button" data-level="${lvl}" data-id="${esc(id ?? '')}" ${i === parts.length - 1 ? 'aria-current="true"' : ''}><span class="lvl">${label}</span>${esc(name)}</button>`).join('');
   nav.querySelectorAll('button').forEach((b) => { b.onclick = () => navigate(b.dataset.level, b.dataset.id || null); });
-  const files = state.level === 'component' ? state.idx.components.get(state.scope).files.length : null;
-  const graph = files === null ? buildGraph() : null;
-  $('#map-title').textContent = files === null ? 'Architecture' : 'Files';
-  $('#map-summary').textContent = files === null
-    ? `${graph.nodes.length} elements · ${graph.edges.length} dependencies`
-    : `${files} files · sized by lines of code`;
 }
 
 // ---------------------------------------------------------------- overview (tiles + chart)
@@ -1158,6 +1208,32 @@ function barRows(rows) {
   return '<ul class="rows">' + rows.map((r) => `<li><button type="button" class="row" data-select="${esc(r.key)}" title="${esc(r.name)}"><span class="t">${esc(r.name)}</span><span class="n">${r.right}</span>${r.meta ? `<span class="m">${r.meta}</span><span></span>` : ''}<span class="bar"><i style="width:${Math.max(2, (100 * r.value) / max).toFixed(1)}%"></i></span></button></li>`).join('') + '</ul>';
 }
 
+// authorship sums the lines added to an element by who wrote them.
+function authorship(commits, key) {
+  const by = new Map();
+  for (const c of commits) {
+    const who = c.agent || (c.worktree ? 'Uncommitted' : 'No agent detected');
+    for (const ch of c.changes) if (ch.added && changeMatches(ch, key)) by.set(who, (by.get(who) || 0) + ch.added);
+  }
+  return [...by].sort((a, b) => b[1] - a[1]);
+}
+
+function authorRows(commits, key) {
+  const rows = authorship(commits, key), total = rows.reduce((s, [, n]) => s + n, 0);
+  if (!total) return '';
+  return '<h3>Lines added by</h3><ul class="rows">' + rows.map(([who, n]) =>
+    `<li class="row"><span class="t">${esc(who)}</span><span class="n">${pct(n, total)} · +${fmt(n)}</span><span class="bar"><i style="width:${((100 * n) / total).toFixed(1)}%"></i></span></li>`).join('') + '</ul>';
+}
+
+function cycleRows() {
+  const cycles = state.graph?.cycles || [];
+  if (!cycles.length) return '';
+  return '<h3>Dependency cycles</h3><p class="note">Each group depends on itself in a loop, so a change can reach all of it. Select one to see it on the map.</p><ul class="rows">' + cycles.map((keys, i) => {
+    const names = keys.map((k) => elementInfo(k)?.name || k);
+    return `<li><button type="button" class="row ${state.cycle === keys ? 'on' : ''}" data-cycle="${i}"><span class="t wrap">${names.length === 2 ? `${esc(names[0])} ⇄ ${esc(names[1])}` : esc(names.join(', '))}</span><span class="n m">${keys.length} elements</span></button></li>`;
+  }).join('') + '</ul>';
+}
+
 function relationsOf(key) {
   const { model, idx } = state;
   const matchFrom = (id) => id === key || (idx.containers.has(key) && idx.contOf.get(id)?.id === key);
@@ -1185,7 +1261,7 @@ function linkRows(list) {
 
 function renderPanel() {
   const p = $('#panel');
-  $('#clear-selection').hidden = !state.selected && !state.focus;
+  $('#clear-selection').hidden = !state.selected && !state.focus && !state.cycle;
   document.querySelectorAll('[data-tab]').forEach((b) => {
     b.setAttribute('aria-selected', String(b.dataset.tab === state.panelTab));
     b.tabIndex = b.dataset.tab === state.panelTab ? 0 : -1;
@@ -1285,7 +1361,7 @@ function panelElement(key, isScope) {
     const agentShare = d.agentAdded ? ` · ${pct(d.agentAdded, d.added)} by agents` : '';
     h += `<h3>Changes · ${esc(win)}</h3><p class="lede" style="margin:0 0 6px">${deltaHTML(d)} lines · ${fmt(d.commits)} commit${d.commits === 1 ? '' : 's'}${d.newFiles ? ` · ${fmt(d.newFiles)} new file${d.newFiles === 1 ? '' : 's'}` : ''}${agentShare}</p>`;
     if (state.panelTab === 'activity') {
-      h += `<h3>${info.type === 'file' ? 'Commits' : 'Recent commits'}</h3>` + commitRows(commits);
+      h += authorRows(commits, key) + `<h3>${info.type === 'file' ? 'Commits' : 'Recent commits'}</h3>` + commitRows(commits);
       if (info.type !== 'file') h += archHTML(key);
       return h;
     }
@@ -1303,6 +1379,7 @@ function panelElement(key, isScope) {
   }
   if (state.panelTab === 'activity') return h + '<p class="note">No git history available for this repository.</p>';
 
+  if (isScope && state.level !== 'component') h += cycleRows();
   if (info.type === 'system') {
     h += `<h3>Containers</h3>` + barRows(state.model.containers.map((c) => ({ key: c.id, name: c.name, value: c.stats.loc, right: compact(c.stats.loc) + ' LOC', meta: esc(c.technology) })));
   }
@@ -1345,7 +1422,7 @@ function panelCommit() {
 
 function setupPanel() {
   document.querySelectorAll('[data-tab]').forEach((b) => {
-    b.onclick = () => { state.panelTab = b.dataset.tab; state.focus = null; render(); };
+    b.onclick = () => { state.panelTab = b.dataset.tab; state.focus = null; renderSelection(); };
     b.onkeydown = (e) => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
       e.preventDefault();
@@ -1354,13 +1431,14 @@ function setupPanel() {
       $('#tab-' + next).focus();
     };
   });
-  $('#clear-selection').onclick = () => { state.selected = null; state.focus = null; render(); };
+  $('#clear-selection').onclick = clearSelection;
   $('#panel').addEventListener('click', (e) => {
-    const t = e.target.closest('[data-select],[data-open],[data-commit],[data-clear]');
+    const t = e.target.closest('[data-select],[data-open],[data-commit],[data-cycle],[data-clear]');
     if (!t) return;
     if (t.dataset.open) drill(t.dataset.open);
-    else if (t.dataset.commit) { state.panelTab = 'activity'; state.focus = state.focus === t.dataset.commit ? null : t.dataset.commit; render(); }
-    else if (t.hasAttribute('data-clear')) { state.focus = null; render(); }
+    else if (t.dataset.commit) { state.panelTab = 'activity'; state.focus = state.focus === t.dataset.commit ? null : t.dataset.commit; state.cycle = null; renderSelection(); }
+    else if (t.dataset.cycle) { const c = state.graph.cycles[t.dataset.cycle]; state.cycle = state.cycle === c ? null : c; renderSelection(); }
+    else if (t.hasAttribute('data-clear')) { state.focus = null; renderSelection(); }
     else if (t.dataset.select) { state.focus = null; const k = t.dataset.select; state.selected = null; select(k); }
   });
 }
@@ -1542,7 +1620,7 @@ function comparisonHTML(c, diff) {
 
 function renderComparison() {
   const live = state.liveModel || state.model;
-  $('#comparison').hidden = !!window.CARTA_MODEL || !live.git?.head;
+  $('#comparison').hidden = $('#compare-toggle').hidden = !!window.CARTA_MODEL || !live.git?.head;
   $('#compare-live').hidden = !state.comparisonSide;
   $('.period').hidden = !!state.comparisonSide;
   $('.overview').hidden = !!state.comparisonSide;
@@ -1639,7 +1717,13 @@ async function loadVersions() {
 }
 
 function setupComparison() {
-  $('#comparison').ontoggle = () => { if ($('#comparison').open) loadVersions(); };
+  const panel = $('#comparison'), toggle = $('#compare-toggle');
+  panel.ontoggle = () => {
+    toggle.setAttribute('aria-expanded', String(panel.open));
+    if (panel.open) loadVersions();
+    if (state.model) { renderMap(); fit(); } // the map gained or lost height
+  };
+  toggle.onclick = () => { panel.open = !panel.open; if (panel.open) $('#compare-from').focus(); };
   $('#compare-form').onsubmit = (e) => { e.preventDefault(); loadComparison(); };
   $('#compare-swap').onclick = () => {
     const a = $('#compare-from'), b = $('#compare-to'); [a.value, b.value] = [b.value, a.value];
@@ -1688,8 +1772,17 @@ function render() {
   renderPanel();
 }
 
+// renderSelection updates what depends on the selection, leaving the map in place.
+function renderSelection() {
+  hideTip();
+  renderPanel();
+  $('#panel').scrollTop = 0;
+  syncMap();
+}
+
 function setModel(m) {
   state.model = m;
+  state.cycle = null;
   state.idx = buildIndex(m);
   $('#search-open').disabled = false;
   $('#model-status').hidden = true;
@@ -1708,6 +1801,7 @@ function stillValid() {
 
 async function poll() {
   clearTimeout(state.pollTimer);
+  if (document.hidden && state.model) return; // resumes when the tab is shown
   state.modelRequest?.abort();
   const controller = new AbortController(); state.modelRequest = controller;
   try {
@@ -1748,7 +1842,7 @@ function clearProject() {
     state[key]?.abort(); state[key] = null;
   }
   clearTimeout(state.pollTimer); state.pollTimer = null;
-  state.model = null; state.liveModel = null; state.idx = null; state.act = null; state.graph = null; state.size = null;
+  state.model = null; state.liveModel = null; state.cycle = null; state.idx = null; state.act = null; state.graph = null; state.size = null;
   state.comparison = null; state.comparisonDiff = null; state.comparisonSide = null;
   state.comparisonLoading = false; state.comparisonLimits = {};
   state.selected = null; state.focus = null; state.panelTab = 'overview';
@@ -1762,7 +1856,7 @@ function clearProject() {
   $('#compare-submit').disabled = false; $('#compare-results').hidden = true; $('#compare-live').hidden = true;
   $('#compare-status').textContent = 'Choose suggestions or enter any local Git revision. Your working tree is unchanged.';
   $('#compare-status').classList.toggle('bad', false);
-  $('#comparison').open = false; $('#comparison').hidden = true;
+  $('#comparison').open = false; $('#comparison').hidden = true; $('#compare-toggle').hidden = true;
   $('.overview').hidden = true; $('.period').hidden = true; $('.panel-tabs').hidden = true;
   $('#clear-selection').hidden = true; $('#repo-head').textContent = ''; $('#map-summary').textContent = '';
   $('#live').hidden = true; $('#live').classList.remove('snapshot', 'offline');
@@ -1846,15 +1940,16 @@ function setupTop() {
   const saved = new URLSearchParams(location.search).get('theme') || store.get('carta.theme');
   if (saved === 'light' || saved === 'dark') document.documentElement.dataset.theme = saved;
   window.addEventListener('popstate', restoreNavigation);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && state.liveModel && !state.modelRequest) poll(); });
   window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if ($('#search-dialog').open || !state.model) return;
     if (e.target.closest('input, textarea, [contenteditable="true"]')) return;
-    if (state.focus) state.focus = null;
+    if (state.focus || state.cycle) { state.focus = null; state.cycle = null; }
     else if (state.selected) state.selected = null;
     else if (state.level === 'component') { navigate('container', state.idx.contOf.get(state.scope).id); return; }
     else if (state.level === 'container' && state.model.containers.length > 1) { navigate('system', null); return; }
-    render();
+    renderSelection();
   });
 }
 

@@ -46,6 +46,11 @@ func parseManifest(dir, file string, src []byte, read func(string) []byte) *mani
 	case "package.json":
 		parsePackageJSON(m, src)
 		m.TSPaths = parseTSConfig(dir, read(path.Join(dir, "tsconfig.json")))
+		if m.TSPaths == nil {
+			// SvelteKit generates this alias outside the versioned tsconfig.
+			lib := path.Join(dir, "src/lib")
+			m.TSPaths = map[string][]string{"$lib": {lib}, "$lib/*": {lib + "/*"}}
+		}
 	case "pyproject.toml":
 		parsePyproject(m, src)
 	case "setup.py":

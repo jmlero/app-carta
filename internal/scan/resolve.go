@@ -1,7 +1,10 @@
 package scan
 
 import (
+	"cmp"
+	"maps"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -9,6 +12,8 @@ import (
 )
 
 type relKey struct{ from, to string }
+
+type relWeight struct{ all, tests int }
 
 type resolver struct {
 	files   map[string]*fileInfo
@@ -18,21 +23,43 @@ type resolver struct {
 	pyModules map[string][]*fileInfo // dotted module → files (package __init__ or module)
 	npmNames  map[string]*container
 
-	weights map[relKey]int
+	aliases map[*container][]string // tsconfig path patterns, most specific first
+
+	weights map[relKey]relWeight
 	systems map[string]*model.External
-	libs    map[*container]map[string]int // third-party library → importing product (non-test) files
+	libs    map[*container]map[string]int  // third-party library → importing product (non-test) files
+	used    map[*container]map[string]bool // external systems product code talks to
+}
+
+// resolve links every file's imports to components and external systems.
+func (r *resolver) resolve() {
+	r.buildIndexes()
+	for _, c := range r.conts {
+		if len(c.files) > 0 {
+			r.resolveContainer(c)
+		}
+	}
+	r.settleGeneric()
 }
 
 func (r *resolver) buildIndexes() {
 	r.pyModules = map[string][]*fileInfo{}
 	r.npmNames = map[string]*container{}
-	r.weights = map[relKey]int{}
+	r.weights = map[relKey]relWeight{}
 	r.systems = map[string]*model.External{}
 	r.libs = map[*container]map[string]int{}
+	r.used = map[*container]map[string]bool{}
+	r.aliases = map[*container][]string{}
 	for _, c := range r.conts {
 		if c.Kind == "node-package" && c.man.Name != "" {
 			r.npmNames[c.man.Name] = c
 		}
+		r.aliases[c] = slices.SortedFunc(maps.Keys(c.man.TSPaths), func(a, b string) int {
+			if n := cmp.Compare(strings.Count(a, "*"), strings.Count(b, "*")); n != 0 {
+				return n // exact names before wildcards
+			}
+			return cmp.Or(cmp.Compare(len(b), len(a)), cmp.Compare(a, b))
+		})
 		for _, f := range c.files {
 			if f.Lang != langPy {
 				continue
@@ -56,13 +83,14 @@ func (r *resolver) buildIndexes() {
 
 func (r *resolver) resolveContainer(c *container) {
 	r.libs[c] = map[string]int{}
+	r.used[c] = map[string]bool{}
 	for _, f := range c.files {
 		switch f.Lang {
 		case langGo:
 			for _, imp := range f.Imports {
 				r.resolveGo(c, f, imp)
 			}
-		case langTS, langJS:
+		case langTS, langJS, langSvelte, langVue:
 			for _, imp := range f.Imports {
 				r.resolveTS(c, f, imp)
 			}
@@ -74,10 +102,58 @@ func (r *resolver) resolveContainer(c *container) {
 	}
 }
 
+// settleGeneric attributes generic clients (database/sql, an ORM) to the
+// engine a container uses, when its product code talks to exactly one.
+func (r *resolver) settleGeneric() {
+	comps := map[string]*container{}
+	for _, c := range r.conts {
+		for _, comp := range c.Components {
+			comps[comp.ID] = c
+		}
+	}
+	for i := range knownSystems {
+		ks := &knownSystems[i]
+		generic := r.systems[ks.ID]
+		if len(ks.Engines) == 0 || generic == nil {
+			continue
+		}
+		stillUsed := false
+		for _, k := range slices.Collect(maps.Keys(r.weights)) {
+			if k.to != generic.ID {
+				continue
+			}
+			var engines []string
+			for _, id := range ks.Engines {
+				if r.used[comps[k.from]][id] {
+					engines = append(engines, id)
+				}
+			}
+			if len(engines) != 1 {
+				stillUsed = true
+				continue
+			}
+			r.addWeight(relKey{k.from, "ext:" + engines[0]}, r.weights[k])
+			delete(r.weights, k)
+		}
+		if !stillUsed {
+			delete(r.systems, ks.ID)
+		}
+	}
+}
+
 func (r *resolver) link(f *fileInfo, to string) {
 	if to != "" && to != f.comp.ID {
-		r.weights[relKey{f.comp.ID, to}]++
+		w := relWeight{all: 1}
+		if f.Test {
+			w.tests = 1
+		}
+		r.addWeight(relKey{f.comp.ID, to}, w)
 	}
+}
+
+func (r *resolver) addWeight(k relKey, w relWeight) {
+	sum := r.weights[k]
+	r.weights[k] = relWeight{sum.all + w.all, sum.tests + w.tests}
 }
 
 // external records an import that leaves the repository: it may reveal an
@@ -93,6 +169,9 @@ func (r *resolver) external(c *container, f *fileInfo, imp, lib string, stdlib b
 			ext.Libraries = append(ext.Libraries, lib)
 		}
 		r.link(f, ext.ID)
+		if !f.Test {
+			r.used[c][ks.ID] = true
+		}
 	}
 	if !stdlib && lib != "" && !f.Test && f.comp.Role == "" {
 		r.libs[c][lib]++
@@ -157,11 +236,11 @@ func (r *resolver) resolveTS(c *container, f *fileInfo, spec string) {
 		}
 		return
 	}
-	for pattern, targets := range c.man.TSPaths {
+	for _, pattern := range r.aliases[c] {
 		prefix, wildcard := strings.CutSuffix(pattern, "*")
 		if (wildcard && strings.HasPrefix(spec, prefix)) || spec == pattern {
 			rest := strings.TrimPrefix(spec, prefix)
-			for _, target := range targets {
+			for _, target := range c.man.TSPaths[pattern] {
 				if t := r.tsFile(strings.Replace(target, "*", rest, 1)); t != nil {
 					r.link(f, t.comp.ID)
 					return
@@ -274,7 +353,7 @@ func (r *resolver) resolvePy(c *container, f *fileInfo, imp pyImport) {
 func (r *resolver) relations() []model.Relation {
 	out := []model.Relation{}
 	for k, w := range r.weights {
-		out = append(out, model.Relation{From: k.from, To: k.to, Weight: w})
+		out = append(out, model.Relation{From: k.from, To: k.to, Weight: w.all, Tests: w.tests})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].From != out[j].From {

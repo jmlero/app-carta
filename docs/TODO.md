@@ -1,5 +1,15 @@
 # Tasks
 
+## Review: accuracy, speed, and a more visual viewer
+
+- [x] Scan files in parallel, run Git concurrently, and keep only the history caches in use.
+- [x] Fix accented paths missing from activity, symlinked sources being counted, ambiguous `tsconfig`
+  aliases resolving at random, and rebased commits dated by authorship instead of landing.
+- [x] Map Svelte and Vue files, split very wide directories, and fold generic SQL clients into their engine.
+- [x] Give the map most of the window, keep it in place while selecting, and show names when zoomed out.
+- [x] Show dependency cycles and who added the lines.
+
+
 ## Podman and project switching
 
 - [x] Build a reusable Podman image with the viewer and Git included.

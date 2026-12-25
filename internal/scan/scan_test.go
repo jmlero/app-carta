@@ -1,11 +1,14 @@
 package scan
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/jmlero/app-carta/internal/model"
 )
@@ -167,5 +170,168 @@ func TestScanActivityAndBaselines(t *testing.T) {
 	}
 	if !hasRelation(m, "api:cmd/api", "api:internal/auth") {
 		t.Errorf("current model lacks cmd → auth")
+	}
+}
+
+func scanRepo(t *testing.T, root string) *model.Model {
+	t.Helper()
+	s, err := New(root, 90)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.Scan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestScanSkipsSymlinkedSources(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	write(t, outside, map[string]string{"secret.go": "package secret\n"})
+	write(t, root, map[string]string{"go.mod": "module example.com/a\n", "main.go": "package main\n"})
+	if err := os.Symlink(filepath.Join(outside, "secret.go"), filepath.Join(root, "link.go")); err != nil {
+		t.Skip(err)
+	}
+	if m := scanRepo(t, root); m.Totals.Files != 1 {
+		t.Errorf("files = %d, want only main.go", m.Totals.Files)
+	}
+}
+
+func TestActivityKeepsNonASCIIPaths(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{"año/niño.py": "x = 1\n"})
+	git(t, root, "init", "-q", "-b", "main")
+	git(t, root, "add", "-A")
+	git(t, root, "commit", "-q", "-m", "initial")
+	write(t, root, map[string]string{"año/niño.py": "x = 1\ny = 2\n"})
+	m := scanRepo(t, root)
+	if m.Git == nil || len(m.Git.Commits) != 2 {
+		t.Fatalf("want worktree + commit, got %+v", m.Git)
+	}
+	for _, c := range m.Git.Commits {
+		if len(c.Changes) != 1 || c.Changes[0].Path != "año/niño.py" || c.Changes[0].Component == "" {
+			t.Errorf("%s changes = %+v", c.Hash, c.Changes)
+		}
+	}
+	if !m.Git.Commits[1].Changes[0].New {
+		t.Error("the initial commit should mark the file as new")
+	}
+}
+
+// A rebase keeps author dates, but activity and baselines must agree on when
+// a change landed.
+func TestActivityDatesCommitsByWhenTheyLanded(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{"a.py": "x = 1\n"})
+	git(t, root, "init", "-q", "-b", "main")
+	git(t, root, "add", "-A")
+	git(t, root, "commit", "-q", "-m", "rebased", "--date=2020-01-01T00:00:00")
+	m := scanRepo(t, root)
+	if len(m.Git.Commits) != 1 || time.Since(m.Git.Commits[0].Time) > time.Hour {
+		t.Errorf("commit should carry its committer date: %+v", m.Git.Commits)
+	}
+}
+
+func TestMostSpecificTSPathAliasWins(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"package.json":     `{"name": "web"}`,
+		"tsconfig.json":    `{"compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["src/*"], "@/ui/*": ["design/*"]}}}`,
+		"app/main.ts":      "import { b } from '@/ui/button';\n",
+		"src/ui/button.ts": "export const b = 1;\n",
+		"design/button.ts": "export const b = 2;\n",
+	})
+	for range 20 { // map iteration order must not matter
+		m := scanRepo(t, root)
+		if !hasRelation(m, "web:app", "web:design") || hasRelation(m, "web:app", "web:src/ui") {
+			t.Fatalf("want app → design, got %+v", m.Relations)
+		}
+	}
+}
+
+func TestSvelteAndVueFilesArePartOfTheMap(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"package.json":          `{"name": "web", "dependencies": {"svelte": "5"}}`,
+		"src/routes/P.svelte":   "<script lang=\"ts\">\n  import { get } from '../lib/api';\n</script>\n\n<!-- a\n  comment -->\n<h1>{get()}</h1>\n",
+		"src/widgets/W.vue":     "<script setup>\nimport P from '../routes/P.svelte'\n</script>\n<template><P /></template>\n",
+		"src/lib/api.ts":        "export const get = () => 1;\n",
+		"src/lib/api.svelte.ts": "export const s = 1;\n",
+	})
+	m := scanRepo(t, root)
+	if !hasRelation(m, "web:src/routes", "web:src/lib") || !hasRelation(m, "web:src/widgets", "web:src/routes") {
+		t.Errorf("relations = %+v", m.Relations)
+	}
+	if got := m.Totals.Languages; got["svelte"] != 4 || got["vue"] != 4 {
+		t.Errorf("languages = %v, want 4 svelte and 4 vue lines", got)
+	}
+	if got := m.Containers[0].Technology; got != "Svelte" {
+		t.Errorf("technology = %q, want no repeated name", got)
+	}
+}
+
+func TestGenericSQLClientResolvesToTheOnlyEngine(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"go.mod":      "module example.com/a\n\nrequire modernc.org/sqlite v1.0.0\n",
+		"db/open.go":  "package db\n\nimport (\n\t\"database/sql\"\n\t_ \"modernc.org/sqlite\"\n)\n\nvar DB *sql.DB\n",
+		"api/list.go": "package api\n\nimport \"database/sql\"\n\nvar q *sql.Rows\n",
+	})
+	m := scanRepo(t, root)
+	if len(m.Externals) != 1 || m.Externals[0].ID != "ext:sqlite" {
+		t.Fatalf("externals = %+v, want only SQLite", m.Externals)
+	}
+	if !hasRelation(m, "a:api", "ext:sqlite") || hasRelation(m, "a:api", "ext:sql") {
+		t.Errorf("relations = %+v", m.Relations)
+	}
+}
+
+func TestRescanFollowsChangesAndForgetsOldState(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{"go.mod": "module example.com/a\n", "a/a.go": "package a\n", "b/b.go": "package b\n"})
+	git(t, root, "init", "-q", "-b", "main")
+	git(t, root, "add", "-A")
+	gitAt(t, root, "2020-01-01T00:00:00", "commit", "-q", "-m", "initial")
+	s, err := New(root, 90)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 5 {
+		write(t, root, map[string]string{"a/a.go": fmt.Sprintf("package a\n\nconst N = %d\n", i)})
+		git(t, root, "commit", "-qam", "edit")
+		if _, err := s.Scan(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Only HEAD and the revision before the windows remain relevant.
+	if len(s.structure) != 2 || len(s.blobs) > 3 {
+		t.Errorf("retained %d structures and %d blobs", len(s.structure), len(s.blobs))
+	}
+	if err := os.Remove(filepath.Join(root, "b/b.go")); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.Scan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Totals.Files != 1 || s.cache["b/b.go"] != nil {
+		t.Errorf("files = %d after a deletion; cache = %v", m.Totals.Files, s.cache)
+	}
+}
+
+func TestRelationsTellTestImportsApart(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"go.mod":      "module example.com/a\n",
+		"x/x.go":      "package x\n\nimport _ \"example.com/a/y\"\n",
+		"x/x_test.go": "package x\n\nimport _ \"example.com/a/y\"\n",
+		"y/y.go":      "package y\n",
+		"y/y_test.go": "package y_test\n\nimport _ \"example.com/a/x\"\n",
+	})
+	m := scanRepo(t, root)
+	want := []model.Relation{{From: "a:x", To: "a:y", Weight: 2, Tests: 1}, {From: "a:y", To: "a:x", Weight: 1, Tests: 1}}
+	if !slices.Equal(m.Relations, want) {
+		t.Errorf("relations = %+v, want %+v", m.Relations, want)
 	}
 }

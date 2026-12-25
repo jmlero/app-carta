@@ -1,7 +1,9 @@
 package scan
 
 import (
+	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -44,5 +46,33 @@ func TestGroupKeepsTestTreesWhole(t *testing.T) {
 	want := []string{"app", "tests"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("groups = %q, want %q", got, want)
+	}
+}
+
+func TestGroupSplitsDominantDirectoryWithManyChildren(t *testing.T) {
+	paths := []string{"cmd/main.go", "api/api.go", "internal/doc.go"}
+	for i := range 30 {
+		dir := fmt.Sprintf("internal/pkg%02d", i)
+		for j := 0; j <= i; j++ { // pkg29 is the largest
+			paths = append(paths, fmt.Sprintf("%s/f%02d.go", dir, j))
+		}
+	}
+	got := names(files(paths...))
+	if len(got) != maxComponents {
+		t.Fatalf("groups = %d, want %d: %q", len(got), maxComponents, got)
+	}
+	if !slices.Contains(got, "internal/pkg29") || slices.Contains(got, "internal/pkg00") {
+		t.Errorf("the largest packages should stand alone and the smallest be folded: %q", got)
+	}
+	groups, ns, _ := groupFiles(files(paths...), func(f *fileInfo) string { return f.Path })
+	total := 0
+	for i, g := range groups {
+		total += len(g)
+		if ns[i] == "internal" && len(g) < 2 {
+			t.Errorf("internal should hold its own file and the folded packages, got %d", len(g))
+		}
+	}
+	if total != len(paths) {
+		t.Errorf("grouped %d files, want %d", total, len(paths))
 	}
 }

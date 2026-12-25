@@ -439,3 +439,41 @@ test('browser back changes the active project and restores its architecture URL'
   assert.equal(run('state.model.system.name'), 'Alpha');
   assert.equal(ctx.location.hash, '#/server');
 });
+
+test('dependency cycles group mutually dependent elements and ignore test-only imports', () => {
+  const { run } = viewer();
+  run(`
+    var nodes = ['a', 'b', 'c', 'd', 'e'].map((key) => ({ key }));
+    var edges = [['a', 'b'], ['b', 'c'], ['c', 'a'], ['c', 'd'], ['d', 'e']].map(([from, to]) => ({ from, to, weight: 1, tests: 0 }));
+    edges.push({ from: 'e', to: 'd', weight: 2, tests: 2 });
+  `);
+  assert.equal(run('JSON.stringify(findCycles(nodes, edges))'), JSON.stringify([['a', 'b', 'c']]));
+});
+
+test('authorship separates agents, other authors, and uncommitted work', () => {
+  const { run } = viewer();
+  run(`state.model.git.commits.push({ hash: 'x', agent: 'Claude', time: '2026-09-26T10:00:00Z', changes: [{ path: 'client/main.ts', component: 'client', added: 40, deleted: 0 }] }); state.act = computeActivity();`);
+  assert.equal(run(`JSON.stringify(authorship(state.act.commits, 'system'))`),
+    JSON.stringify([['Claude', 40], ['No agent detected', 12], ['Uncommitted', 3]]));
+  assert.equal(run(`JSON.stringify(authorship(state.act.commits, 'client'))`), JSON.stringify([['Claude', 40], ['Uncommitted', 3]]));
+});
+
+test('a hidden tab stops polling once it has a model', async () => {
+  const { run, ctx } = viewer();
+  let requests = 0;
+  ctx.fetch = async () => { requests++; return { status: 304 }; };
+  ctx.document.hidden = true;
+  await run('poll()');
+  assert.equal(requests, 0);
+  ctx.document.hidden = false;
+  await run('poll()');
+  assert.equal(requests, 1);
+});
+
+test('names shortened for the zoomed-out map break at folder boundaries', () => {
+  const { run } = viewer();
+  run(`measure.measureText = (s) => ({ width: s.length * 10 });`);
+  assert.equal(run(`tailText('internal/flow', 28, 650, 200)`), 'internal/flow');
+  assert.equal(run(`tailText('apps/internal/journal/sqlite', 28, 650, 170)`), '…/journal/sqlite');
+  assert.equal(run(`tailText('internal/averylongpackagename', 28, 650, 100)`), 'averylong…');
+});

@@ -78,11 +78,13 @@ type External struct {
 
 // Relation is a dependency between two elements. From is always a component;
 // To is a component, a container (a package imported as a whole) or an
-// external. Weight is the number of import sites.
+// external. Weight is the number of import sites, Tests how many of those are
+// in test files.
 type Relation struct {
 	From   string `json:"from"`
 	To     string `json:"to"`
 	Weight int    `json:"weight"`
+	Tests  int    `json:"tests,omitempty"`
 }
 
 // Baseline is the structure of the code at the start of an activity window,

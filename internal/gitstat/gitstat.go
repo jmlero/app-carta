@@ -31,34 +31,64 @@ type Collector struct {
 // keep filters which files count; agent detects coding agents.
 func (c *Collector) Collect(root string, days int, keep func(string) bool, agent func(...string) string) (*model.Git, error) {
 	g := &model.Git{Since: time.Now().AddDate(0, 0, -days)}
-	head, _ := git(root, "rev-parse", "--short", "HEAD")
-	g.Head = strings.TrimSpace(head)
-	branch, _ := git(root, "rev-parse", "--abbrev-ref", "HEAD")
-	g.Branch = strings.TrimSpace(branch)
+	concurrently(func() {
+		head, _ := git(root, "rev-parse", "--short", "HEAD")
+		g.Head = strings.TrimSpace(head)
+	}, func() {
+		branch, _ := git(root, "rev-parse", "--abbrev-ref", "HEAD")
+		g.Branch = strings.TrimSpace(branch)
+	})
 
-	if wt := worktree(root, g.Head != "", keep); wt != nil {
+	var wt *model.Commit
+	var commits []model.Commit
+	var err error
+	concurrently(func() {
+		wt = worktree(root, g.Head != "", keep)
+	}, func() {
+		commits, err = c.history(root, g.Head, days, g.Since, keep, agent)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if wt != nil {
 		g.Commits = append(g.Commits, *wt)
 	}
-	if g.Head == "" {
-		return g, nil
-	}
+	g.Commits = append(g.Commits, commits...)
+	return g, nil
+}
 
+// history returns the commits reachable from head, read once per HEAD.
+func (c *Collector) history(root, head string, days int, since time.Time, keep func(string) bool, agent func(...string) string) ([]model.Commit, error) {
+	if head == "" {
+		return nil, nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	key := fmt.Sprintf("%s|%d", g.Head, days)
-	if c.key != key {
-		commits, err := history(root, g.Since, keep, agent)
+	if key := fmt.Sprintf("%s|%d", head, days); c.key != key {
+		commits, err := history(root, since, keep, agent)
 		if err != nil {
 			return nil, err
 		}
 		c.key, c.commits = key, commits
 	}
-	g.Commits = append(g.Commits, c.commits...)
-	return g, nil
+	return c.commits, nil
+}
+
+// concurrently runs every function and waits for all of them.
+func concurrently(fns ...func()) {
+	var wg sync.WaitGroup
+	for _, fn := range fns {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fn()
+		}()
+	}
+	wg.Wait()
 }
 
 func git(root string, args ...string) (string, error) {
-	out, err := exec.Command("git", append([]string{"-C", root}, args...)...).Output()
+	out, err := exec.Command("git", append([]string{"-C", root, "-c", "core.quotePath=false"}, args...)...).Output()
 	return string(out), err
 }
 
@@ -68,8 +98,8 @@ const (
 )
 
 func history(root string, since time.Time, keep func(string) bool, agent func(...string) string) ([]model.Commit, error) {
-	format := "--format=" + recSep + strings.Join([]string{"%H", "%at", "%an", "%ae", "%s", "%(trailers:key=Co-authored-by,valueonly,separator=%x1d)"}, fieldSep)
-	out, err := git(root, "log", "--no-merges", "--relative", "--numstat", "--summary",
+	format := "--format=" + recSep + strings.Join([]string{"%H", "%ct", "%an", "%ae", "%s", "%(trailers:key=Co-authored-by,valueonly,separator=%x1d)"}, fieldSep)
+	out, err := git(root, "log", "--no-merges", "--no-show-signature", "--relative", "--numstat", "--summary",
 		"--since="+since.Format(time.RFC3339), "-n", strconv.Itoa(maxCommits), format)
 	if err != nil {
 		return nil, fmt.Errorf("git log: %w", err)
@@ -133,35 +163,35 @@ func renamedPath(p string) string {
 // worktree summarises uncommitted changes (staged, unstaged, untracked).
 func worktree(root string, hasHead bool, keep func(string) bool) *model.Commit {
 	c := &model.Commit{Hash: "worktree", Time: time.Now(), Subject: "Uncommitted changes", Worktree: true}
+	var diff, staged, untracked string
 	if hasHead {
-		out, _ := git(root, "diff", "--numstat", "--relative", "HEAD")
-		for _, line := range strings.Split(out, "\n") {
-			parts := strings.SplitN(line, "\t", 3)
-			if len(parts) != 3 || parts[0] == "-" {
-				continue
-			}
-			add, _ := strconv.Atoi(parts[0])
-			del, _ := strconv.Atoi(parts[1])
-			if p := renamedPath(parts[2]); keep(p) {
-				c.Changes = append(c.Changes, model.Change{Path: p, Added: add, Deleted: del})
-			}
+		concurrently(func() {
+			diff, _ = git(root, "diff", "--numstat", "--relative", "HEAD")
+		}, func() { // files added to the index count as new
+			staged, _ = git(root, "diff", "--cached", "--name-only", "-z", "--diff-filter=A", "--relative", "HEAD")
+		}, func() {
+			untracked, _ = git(root, "ls-files", "-z", "--others", "--exclude-standard")
+		})
+	} else {
+		untracked, _ = git(root, "ls-files", "-z", "--others", "--exclude-standard", "--cached")
+	}
+
+	added := map[string]bool{}
+	for p := range strings.SplitSeq(staged, "\x00") {
+		added[p] = true
+	}
+	for line := range strings.SplitSeq(diff, "\n") {
+		parts := strings.SplitN(line, "\t", 3)
+		if len(parts) != 3 || parts[0] == "-" {
+			continue
 		}
-		// Files added to the index count as new.
-		out, _ = git(root, "diff", "--cached", "--name-only", "--diff-filter=A", "--relative", "HEAD")
-		added := map[string]bool{}
-		for _, p := range strings.Split(strings.TrimSpace(out), "\n") {
-			added[p] = true
-		}
-		for i := range c.Changes {
-			c.Changes[i].New = added[c.Changes[i].Path]
+		add, _ := strconv.Atoi(parts[0])
+		del, _ := strconv.Atoi(parts[1])
+		if p := renamedPath(parts[2]); keep(p) {
+			c.Changes = append(c.Changes, model.Change{Path: p, Added: add, Deleted: del, New: added[p]})
 		}
 	}
-	args := []string{"ls-files", "-z", "--others", "--exclude-standard"}
-	if !hasHead {
-		args = append(args, "--cached")
-	}
-	out, _ := git(root, args...)
-	for _, p := range strings.Split(out, "\x00") {
+	for p := range strings.SplitSeq(untracked, "\x00") {
 		if p == "" || !keep(p) {
 			continue
 		}

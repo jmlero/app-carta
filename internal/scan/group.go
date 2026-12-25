@@ -1,7 +1,9 @@
 package scan
 
 import (
+	"maps"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -20,10 +22,12 @@ type dirNode struct {
 }
 
 // group is a candidate component: either a whole directory subtree, or only
-// the files placed directly in a directory (flat).
+// the files placed directly in a directory (flat) plus any small
+// subdirectories folded into it (rest).
 type group struct {
 	node *dirNode
 	flat bool
+	rest []*dirNode
 }
 
 func (g group) loc() int {
@@ -33,6 +37,9 @@ func (g group) loc() int {
 	n := 0
 	for _, f := range g.node.files {
 		n += f.LOC
+	}
+	for _, d := range g.rest {
+		n += d.loc
 	}
 	return n
 }
@@ -91,12 +98,17 @@ func groupFiles(files []*fileInfo, rel func(*fileInfo) string) (groups [][]*file
 		if best < 0 {
 			break
 		}
-		if len(cur) >= minComponents && float64(cur[best].loc()) <= dominantShare*float64(total) {
+		dominant := float64(cur[best].loc()) > dominantShare*float64(total)
+		if len(cur) >= minComponents && !dominant {
 			break
 		}
-		repl := expand(collapse(cur[best].node))
-		if len(cur)-1+len(repl) > maxComponents {
-			break
+		node := collapse(cur[best].node)
+		repl := expand(node)
+		if room := maxComponents - (len(cur) - 1); len(repl) > room {
+			if !dominant || room < minComponents {
+				break
+			}
+			repl = fold(node, repl, room)
 		}
 		cur = append(cur[:best], append(repl, cur[best+1:]...)...)
 	}
@@ -133,14 +145,34 @@ func expand(n *dirNode) []group {
 	if len(n.files) > 0 {
 		out = append(out, group{node: n, flat: true})
 	}
-	for _, c := range n.children {
-		out = append(out, group{node: collapse(c)})
+	for _, name := range slices.Sorted(maps.Keys(n.children)) {
+		out = append(out, group{node: collapse(n.children[name])})
 	}
 	return out
 }
 
+// fold keeps the largest subdirectories of n as groups of their own and
+// gathers the rest, with n's own files, into one, so that size groups remain.
+func fold(n *dirNode, groups []group, size int) []group {
+	rest := group{node: n, flat: true}
+	var dirs []group
+	for _, g := range groups {
+		if !g.flat {
+			dirs = append(dirs, g)
+		}
+	}
+	sort.SliceStable(dirs, func(i, j int) bool { return dirs[i].loc() > dirs[j].loc() })
+	for _, g := range dirs[size-1:] {
+		rest.rest = append(rest.rest, g.node)
+	}
+	return append(dirs[:size-1:size-1], rest)
+}
+
 func collect(g group, out *[]*fileInfo) {
 	*out = append(*out, g.node.files...)
+	for _, d := range g.rest {
+		collect(group{node: d}, out)
+	}
 	if g.flat {
 		return
 	}

@@ -2,21 +2,33 @@ package scan
 
 import (
 	"bufio"
-	"bytes"
+	"context"
+	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
+	"maps"
 	"os/exec"
 	"path"
+	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jmlero/app-carta/internal/model"
 )
 
-// maxBaselineFiles bounds the history read for very large repositories.
-const maxBaselineFiles = 20000
+// Bounds on the history read for very large repositories.
+const (
+	maxBaselineFiles = 20000
+	maxBlobSize      = 16 << 20
+)
+
+// revsMaxAge bounds how long the commits at the window starts are reused.
+const revsMaxAge = 5 * time.Minute
 
 var baselineWindows = []struct {
 	Name string
@@ -27,46 +39,93 @@ var baselineWindows = []struct {
 type structure struct {
 	components, externals []string
 	relations             []model.Relation
+	blobs                 []string // git objects it was built from
+}
+
+// baseRev is the commit HEAD pointed at when an activity window started; its
+// rev is empty when the repository is younger than the window.
+type baseRev struct {
+	window, rev string
+	time        time.Time
+}
+
+func (s *Scanner) baselineRevs() []baseRev {
+	revs := make([]baseRev, len(baselineWindows))
+	now := time.Now()
+	parallel(len(baselineWindows), func(i int) {
+		w := baselineWindows[i]
+		if w.Days > s.Days {
+			return
+		}
+		args := []string{"-C", s.Root, "rev-list", "-1", "--format=%h %ct"}
+		if w.Days > 0 {
+			args = append(args, "--before="+now.AddDate(0, 0, -w.Days).Format(time.RFC3339))
+		}
+		o, _ := exec.Command("git", append(args, "HEAD")...).Output()
+		_, line, _ := strings.Cut(string(o), "\n") // after "commit <hash>"
+		b := baseRev{window: w.Name}
+		if f := strings.Fields(line); len(f) == 2 {
+			ts, _ := strconv.ParseInt(f[1], 10, 64)
+			b.rev, b.time = f[0], time.Unix(ts, 0)
+		} else if w.Days == 0 {
+			return // no commits yet
+		}
+		revs[i] = b
+	})
+	return slices.DeleteFunc(revs, func(b baseRev) bool { return b.window == "" })
 }
 
 // baselines reconstructs the architecture at the start of each activity
 // window from git history. Past files are mapped onto today's components by
 // path, so both sides use the same vocabulary.
-func (s *Scanner) baselines(conts []*container, files map[string]*fileInfo, dirComp map[string]*model.Component) []model.Baseline {
-	var groupingKey strings.Builder
+func (s *Scanner) baselines(revs []baseRev, conts []*container, files map[string]*fileInfo, dirComp map[string]*model.Component) []model.Baseline {
+	// Past imports resolve through today's components and manifests.
+	h := fnv.New64a()
 	for _, c := range conts {
+		fmt.Fprintf(h, "%v", *c.man)
 		for _, comp := range c.Components {
-			groupingKey.WriteString(comp.ID + ",")
+			fmt.Fprint(h, comp.ID, ",")
 		}
 	}
-	var out []model.Baseline
-	for _, w := range baselineWindows {
-		if w.Days > s.Days {
+	key := func(rev string) string { return fmt.Sprintf("%s|%x", rev, h.Sum64()) }
+
+	var missing []string
+	current := map[string]*structure{}
+	for _, b := range revs {
+		if b.rev == "" || slices.Contains(missing, b.rev) {
 			continue
 		}
-		b := model.Baseline{Window: w.Name, Components: []string{}, Externals: []string{}, Relations: []model.Relation{}}
-		rev := "HEAD"
-		if w.Days > 0 {
-			before := time.Now().AddDate(0, 0, -w.Days).Format(time.RFC3339)
-			o, _ := exec.Command("git", "-C", s.Root, "rev-list", "-1", "--before="+before, "HEAD").Output()
-			rev = strings.TrimSpace(string(o))
+		if st := s.structure[key(b.rev)]; st != nil {
+			current[key(b.rev)] = st
+		} else {
+			missing = append(missing, b.rev)
 		}
-		if rev != "" {
-			o, err := exec.Command("git", "-C", s.Root, "show", "-s", "--format=%h %ct", rev).Output()
-			f := strings.Fields(string(o))
-			if err != nil || len(f) != 2 {
-				continue // no commits yet
+	}
+	if len(missing) > 0 {
+		trees := s.readTrees(missing)
+		for i, rev := range missing {
+			if trees[i] != nil {
+				current[key(rev)] = s.structureOf(trees[i], conts, files, dirComp)
 			}
-			ts, _ := strconv.ParseInt(f[1], 10, 64)
-			b.Rev, b.Time = f[0], time.Unix(ts, 0)
-			key := b.Rev + "|" + groupingKey.String()
-			st := s.structure[key]
+		}
+		// Keep only what the current windows are built from.
+		blobs := map[string]*fileInfo{}
+		for _, st := range current {
+			for _, sha := range st.blobs {
+				blobs[sha] = s.blobs[sha]
+			}
+		}
+		s.blobs = blobs
+	}
+	s.structure = current
+
+	var out []model.Baseline
+	for _, r := range revs {
+		b := model.Baseline{Window: r.window, Rev: r.rev, Time: r.time, Components: []string{}, Externals: []string{}, Relations: []model.Relation{}}
+		if r.rev != "" {
+			st := current[key(r.rev)]
 			if st == nil {
-				var err error
-				if st, err = s.structureAt(b.Rev, conts, files, dirComp); err != nil {
-					continue
-				}
-				s.structure[key] = st
+				continue
 			}
 			b.Components, b.Externals, b.Relations = st.components, st.externals, st.relations
 		}
@@ -75,32 +134,54 @@ func (s *Scanner) baselines(conts []*container, files map[string]*fileInfo, dirC
 	return out
 }
 
-func (s *Scanner) structureAt(rev string, conts []*container, cur map[string]*fileInfo, dirComp map[string]*model.Component) (*structure, error) {
-	o, err := exec.Command("git", "-C", s.Root, "ls-tree", "-r", "-z", rev).Output()
-	if err != nil {
-		return nil, err
-	}
-	type entry struct{ sha, path string }
-	var entries []entry
+// readTrees lists the source files at each revision and analyses the
+// contents not seen before. A revision that cannot be read, or is too large,
+// is nil.
+func (s *Scanner) readTrees(revs []string) [][]treeFile {
+	trees := make([][]treeFile, len(revs))
+	parallel(len(revs), func(i int) {
+		o, err := exec.Command("git", "-C", s.Root, "ls-tree", "-r", "-z", revs[i]).Output()
+		if err != nil {
+			return
+		}
+		entries := []treeFile{}
+		for rec := range strings.SplitSeq(string(o), "\x00") {
+			meta, p, ok := strings.Cut(rec, "\t")
+			f := strings.Fields(meta)
+			if ok && len(f) == 3 && regularBlob(f) && languageOf(p) != "" && !ignored(p) {
+				entries = append(entries, treeFile{hash: f[2], path: p})
+			}
+		}
+		if len(entries) <= maxBaselineFiles {
+			trees[i] = entries
+		}
+	})
 	missing := map[string]string{} // object id → a path it appears at
-	for _, rec := range bytes.Split(o, []byte{0}) {
-		meta, p, ok := strings.Cut(string(rec), "\t")
-		f := strings.Fields(meta)
-		if !ok || len(f) != 3 || f[1] != "blob" || languageOf(p) == "" || ignored(p) {
-			continue
-		}
-		entries = append(entries, entry{f[2], p})
-		if s.blobs[f[2]] == nil {
-			missing[f[2]] = p
+	for _, t := range trees {
+		for _, e := range t {
+			if s.blobs[e.hash] == nil {
+				missing[e.hash] = e.path
+			}
 		}
 	}
-	if len(entries) > maxBaselineFiles {
-		return nil, fmt.Errorf("too many files for a baseline")
+	var mu sync.Mutex
+	err := s.eachBlob(context.Background(), slices.Collect(maps.Keys(missing)),
+		func(_ string, size int64) (bool, error) { return size >= 0 && size <= maxBlobSize, nil },
+		func(hash string, src []byte) {
+			p := missing[hash]
+			fi := analyzeSrc(p, languageOf(p), src)
+			mu.Lock()
+			s.blobs[hash] = &fi
+			mu.Unlock()
+		})
+	if err != nil {
+		return make([][]treeFile, len(revs)) // partial contents would look like drift
 	}
-	if err := s.readBlobs(missing); err != nil {
-		return nil, err
-	}
+	return trees
+}
 
+func (s *Scanner) structureOf(entries []treeFile, conts []*container, cur map[string]*fileInfo, dirComp map[string]*model.Component) *structure {
+	st := &structure{}
 	compCont := map[string]*container{}
 	shadow := map[*container]*container{}
 	var shadows []*container
@@ -115,10 +196,11 @@ func (s *Scanner) structureAt(rev string, conts []*container, cur map[string]*fi
 	past := map[string]*fileInfo{}
 	present := map[string]bool{}
 	for _, e := range entries {
-		base := s.blobs[e.sha]
+		base := s.blobs[e.hash]
 		if base == nil {
 			continue
 		}
+		st.blobs = append(st.blobs, e.hash)
 		var comp *model.Component
 		if f := cur[e.path]; f != nil {
 			comp = f.comp
@@ -138,13 +220,8 @@ func (s *Scanner) structureAt(rev string, conts []*container, cur map[string]*fi
 	}
 
 	r := &resolver{files: past, conts: shadows, dirComp: dirComp}
-	r.buildIndexes()
-	for _, sc := range shadows {
-		if len(sc.files) > 0 {
-			r.resolveContainer(sc)
-		}
-	}
-	st := &structure{relations: r.relations()}
+	r.resolve()
+	st.relations = r.relations()
 	for id := range present {
 		st.components = append(st.components, id)
 	}
@@ -152,43 +229,84 @@ func (s *Scanner) structureAt(rev string, conts []*container, cur map[string]*fi
 		st.externals = append(st.externals, e.ID)
 	}
 	sort.Strings(st.components)
-	return st, nil
+	return st
 }
 
-// readBlobs analyses git objects (id → path) in one `git cat-file --batch`
-// round trip.
-func (s *Scanner) readBlobs(objects map[string]string) error {
-	if len(objects) == 0 {
+// eachBlob streams git objects through one `git cat-file --batch`. admit sees
+// each object in order, with size -1 when it is missing, and decides whether
+// to read it; use then receives the contents, concurrently.
+func (s *Scanner) eachBlob(ctx context.Context, hashes []string, admit func(hash string, size int64) (bool, error), use func(hash string, src []byte)) error {
+	if len(hashes) == 0 {
 		return nil
 	}
-	var in strings.Builder
-	for sha := range objects {
-		in.WriteString(sha + "\n")
-	}
-	cmd := exec.Command("git", "-C", s.Root, "cat-file", "--batch")
-	cmd.Stdin = strings.NewReader(in.String())
-	o, err := cmd.Output()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", s.Root, "cat-file", "--batch")
+	cmd.Stdin = strings.NewReader(strings.Join(hashes, "\n") + "\n")
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
 	}
-	rd := bufio.NewReader(bytes.NewReader(o))
-	for {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+
+	type blob struct {
+		hash string
+		src  []byte
+	}
+	blobs := make(chan blob)
+	var wg sync.WaitGroup
+	for range min(len(hashes), runtime.GOMAXPROCS(0)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for b := range blobs {
+				use(b.hash, b.src)
+			}
+		}()
+	}
+	rd := bufio.NewReaderSize(stdout, 64<<10)
+	read := func(hash string) error {
 		header, err := rd.ReadString('\n')
 		if err != nil {
-			return nil
+			return err
 		}
-		f := strings.Fields(header)
-		if len(f) != 3 {
-			continue // "<sha> missing"
+		f := strings.Fields(header) // "<hash> blob <size>", or "<hash> missing"
+		size := int64(-1)
+		if len(f) == 3 && f[0] == hash && f[1] == "blob" {
+			if size, err = strconv.ParseInt(f[2], 10, 64); err != nil || size < 0 {
+				return errors.New("Git returned an invalid object size")
+			}
+		} else if len(f) != 2 {
+			return errors.New("Git returned an unreadable object")
 		}
-		size, _ := strconv.Atoi(f[2])
-		src := make([]byte, size)
+		ok, err := admit(hash, size)
+		if err != nil || size < 0 {
+			return err
+		}
+		if !ok {
+			_, err := io.CopyN(io.Discard, rd, size+1)
+			return err
+		}
+		src := make([]byte, size+1) // with the trailing newline
 		if _, err := io.ReadFull(rd, src); err != nil {
 			return err
 		}
-		rd.ReadByte() // trailing newline
-		p := objects[f[0]]
-		fi := analyzeSrc(p, languageOf(p), src)
-		s.blobs[f[0]] = &fi
+		blobs <- blob{hash, src[:size]}
+		return nil
 	}
+	for _, hash := range hashes {
+		if err = read(hash); err != nil {
+			break
+		}
+	}
+	close(blobs)
+	wg.Wait()
+	if err != nil {
+		cancel()
+		cmd.Wait()
+		return err
+	}
+	return cmd.Wait()
 }

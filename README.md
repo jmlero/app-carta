@@ -2,11 +2,11 @@
 
 **A C4 map of your repository, and what changed in it.** When agents write most of the code, you need a
 high-level view of the project: what it is made of, where the work is happening, and how the
-architecture is shifting. `carta` reads a local repository (TypeScript/JavaScript, Go, Python), draws it
+architecture is shifting. `carta` reads a local repository (TypeScript/JavaScript, Svelte, Vue, Go, Python), draws it
 as a walkable [C4](https://c4model.com) map, and overlays the lines added, the commits, and who (or which
 agent) wrote them.
 
-![System view: containers, external systems, and activity from the last 7 days](docs/images/carta-system-view.png)
+![carta mapping its own repository: components, dependencies, and activity from the last 90 days](docs/images/carta-map.png)
 
 - **Visual first.** A live browser map you can zoom from system → containers → components → files.
 - **Simplicity first.** One Go binary, no dependencies, no configuration, no account. Runs offline.
@@ -14,6 +14,8 @@ agent) wrote them.
   detected from `Co-authored-by` trailers, so you can see how much of the code agents wrote.
 - **Architecture drift.** New components, new dependencies (green arrows), and removed dependencies
   since the start of the time window, reconstructed from git history.
+- **Dependency cycles.** Groups of components that depend on each other are listed and can be
+  highlighted on the map. Imports made only by tests do not count.
 - **Compare Git versions.** Choose two commits, tags, or branches to compare architecture, files,
   and metrics, and explore the map at either version.
 - **UI independent.** The scanner produces a plain JSON model; the web map, the terminal summary, and
@@ -86,7 +88,7 @@ carta export likec4 -o architecture.c4
 carta export html -o carta.html   # one self-contained file with the model embedded
 ```
 
-The live viewer checks for project changes about every 30 seconds. Save a file, commit, or let an agent
+The live viewer checks for project changes about every 30 seconds, and as soon as you return to its tab. Save a file, commit, or let an agent
 work, and the map updates at the next check. Pick the activity window at the top right: **Uncommitted**,
 **24h**, **7d**, **30d**, **90d**.
 
@@ -105,12 +107,12 @@ Click an element to see its stats, commits, hotspots, and dependencies in the si
 
 Use **Find in project** (`/` or `⌘/Ctrl K`) to jump to a component, file, or external system.
 The inspector's **Overview** shows size, active components, and dependencies; **Activity** shows
-commits and architecture changes for the selected period. The daily chart follows the same period,
+who added the lines, commits, and architecture changes for the selected period. The daily chart follows the same period,
 including a separate view of uncommitted changes. The map chooses a horizontal or vertical layout to
-fit the available space. The workspace is designed for desktop and laptop browsers only, with the
+fit the available space, and shows only names when zoomed far out. The workspace is designed for desktop and laptop browsers only, with the
 map and inspector kept side by side.
 
-Open **Compare Git versions** in the live viewer, choose **From** and **To**, and press **Compare**.
+Press **Compare Git versions** in the live viewer, choose **From** and **To**, and press **Compare**.
 Use a commit hash, tag, branch, or revision such as `HEAD~1`; suggestions include the latest 200
 commits and up to 1,000 local refs. Carta reads the selected commits directly from local Git objects.
 It does not check out another branch, change your working tree, run project code, or fetch a remote.
@@ -122,7 +124,7 @@ select a change to inspect its version. **Back to live project** returns to the 
 refreshes continue every 30 seconds without replacing the selected comparison. Git comparisons
 require the running server and are unavailable in standalone HTML exports.
 
-![Container view: components of the API, with a new component and a new dependency](docs/images/carta-container-view.png)
+![Files of one component, sized by lines of code and tinted by recent changes, in the dark theme](docs/images/carta-files.png)
 
 ## How the code becomes C4
 
@@ -130,10 +132,10 @@ require the running server and are unavailable in standalone HTML exports.
 | --- | --- |
 | Software system | The repository |
 | Container | Each directory with a manifest: `go.mod`, `package.json`, `pyproject.toml`, `setup.py`, `requirements.txt`. Sources outside any manifest form a container named after the repository. Technology comes from the framework it declares or imports (React, Next.js, Express, chi, Cobra, FastAPI, …). |
-| Component | Directories inside a container. carta starts at the top-level directories and keeps splitting the largest one until the container reads as 6–24 comparable parts. Wrapper directories like `src/` are skipped; test and docs trees are never split and are drawn muted. |
+| Component | Directories inside a container. carta starts at the top-level directories and keeps splitting the largest one until the container reads as 6–24 comparable parts. When a very wide directory dominates, its largest subdirectories stand alone and the smallest stay together. Wrapper directories like `src/` are skipped; test and docs trees are never split and are drawn muted. |
 | Code | The files of a component, as a treemap sized by lines of code. |
-| Relationships | Imports, resolved per language: Go module paths, relative TS/JS imports, `tsconfig` path aliases, npm workspace packages, Python absolute and relative imports. |
-| External systems | Well-known client libraries: PostgreSQL, MySQL, SQLite, MongoDB, Redis, Kafka, RabbitMQ, S3, AWS, GCP, Azure, Stripe, Anthropic, OpenAI, GitHub, Slack, Sentry, and others. |
+| Relationships | Imports, resolved per language: Go module paths, relative TS/JS imports, `tsconfig` path aliases, SvelteKit's `$lib`, npm workspace packages, Python absolute and relative imports. |
+| External systems | Well-known client libraries: PostgreSQL, MySQL, SQLite, MongoDB, Redis, Kafka, RabbitMQ, S3, AWS, GCP, Azure, Stripe, Anthropic, OpenAI, GitHub, Slack, Sentry, and others. A generic SQL client (`database/sql`, an ORM) counts as the one engine its container uses, when there is only one. |
 
 Lines of code exclude blank and comment-only lines. Paths ignored by `.gitignore`, plus `node_modules`,
 `vendor`, `dist`, virtualenvs and similar directories, are skipped.
@@ -143,14 +145,14 @@ Lines of code exclude blank and comment-only lines. Paths ignored by `.gitignore
 `carta json` prints the contract every renderer uses (see `internal/model/model.go`):
 
 - `containers[] → components[] → files[]` with LOC, test LOC, and language breakdown
-- `externals[]` and `relations[]` (component → component, container, or external, weighted by import count)
+- `externals[]` and `relations[]` (component → component, container, or external, weighted by import count, with `tests` counting the imports made by test files)
 - `git.commits[]`: the last 90 days (configurable with `--days`) plus the uncommitted working tree, each with per-file
   added/deleted lines, the component it maps to, and the detected coding agent
 - `baselines[]`: the architecture at the start of each window, expressed in today's components, for drift
 
 ## Limitations
 
-This is a proof of concept. Import resolution is heuristic (regular expressions for TS/JS and Python, the Go parser for Go),
+This is a proof of concept. Import resolution is heuristic (regular expressions for TS/JS, Svelte, Vue, and Python, the Go parser for Go),
 dynamic imports and runtime wiring are invisible, and external systems are only found through known client libraries.
 Agent detection relies on commit authors and `Co-authored-by` trailers.
 

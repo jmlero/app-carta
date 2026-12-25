@@ -30,9 +30,9 @@
 <div class="page-heading">
   <div class="repo">
     <div class="repo-title"><h1 id="repo-name">Repository overview</h1><span id="repo-head" class="branch mono"></span></div>
-    <p>Structure, dependencies, and recent changes.</p>
   </div>
-  <div class="period"><span class="period-label">Activity period</span>
+  <button type="button" id="compare-toggle" class="btn" aria-expanded="false" aria-controls="comparison" hidden>Compare Git versions</button>
+  <div class="period">
   <div class="seg" id="window" role="radiogroup" aria-label="Activity window">
     <button type="button" data-w="now" role="radio">Uncommitted</button>
     <button type="button" data-w="1d" role="radio">24h</button>
@@ -44,7 +44,7 @@
 </div>
 
 <details id="comparison" class="comparison" hidden>
-  <summary>Compare Git versions <span>Commits, tags, or branches</span></summary>
+  <summary>Compare Git versions</summary>
   <form id="compare-form" class="compare-form">
     <label>From<input id="compare-from" list="git-versions" placeholder="Commit, tag, or branch" required maxlength="1024" autocomplete="off" spellcheck="false"></label>
     <button type="button" id="compare-swap" class="icon-btn" aria-label="Swap From and To versions" title="Swap versions">⇄</button>
@@ -70,10 +70,11 @@
 
 <main class="workspace" id="workspace" tabindex="-1">
   <section class="map-card" aria-labelledby="map-title">
-    <div class="map-heading"><div><h2 id="map-title">Architecture</h2><span id="map-summary" class="map-summary"></span></div>
+    <div class="map-heading"><h2 id="map-title">Architecture map</h2>
+      <nav class="crumbs" id="crumbs" aria-label="Architecture level"></nav>
+      <span id="map-summary" class="map-summary"></span>
       <details class="map-help"><summary aria-label="How to explore the map">?</summary><div><strong>Explore your project</strong><p>Select a node to inspect it. Double-click to open its components or files.</p><p>Drag to pan. Use + and − to zoom. <kbd>Esc</kbd> goes back.</p><p>Use <kbd>/</kbd> to find any component or file.</p></div></details>
     </div>
-    <nav class="crumbs" id="crumbs" aria-label="Architecture level"></nav>
     <div class="canvas" id="canvas">
       <svg id="map" role="group" aria-label="Architecture map"></svg>
       <div id="model-status" class="model-status" role="status"><strong>Reading your repository…</strong><span>Building a picture of your project.</span></div>

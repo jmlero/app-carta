@@ -9,6 +9,8 @@ agent) wrote them.
 ![carta mapping its own repository: components, dependencies, and activity from the last 90 days](docs/images/carta-map.png)
 
 - **Visual first.** A live browser map you can zoom from system → containers → components → files.
+- **Review changed files.** See which paths changed most, filter them by name or folder, and open
+  a file on the map. This also works in a standalone HTML export.
 - **Simplicity first.** One Go binary, no dependencies, no configuration, no account. Runs offline.
 - **Keeps track of agents.** Commits co-authored by Claude, Codex, Copilot, Cursor, and others are
   detected from `Co-authored-by` trailers, so you can see how much of the code agents wrote.
@@ -89,8 +91,9 @@ carta export html -o carta.html   # one self-contained file with the model embed
 ```
 
 The live viewer checks for project changes about every 30 seconds, and as soon as you return to its tab. Save a file, commit, or let an agent
-work, and the map updates at the next check. Pick the activity window at the top right: **Uncommitted**,
-**24h**, **7d**, **30d**, **90d**.
+work, and the map updates at the next check. Pick an activity window at the top right from
+**Uncommitted**, **24h**, **7d**, **30d**, or **90d**. If you limit history with `--days`, Carta
+only offers periods the scan covers. Outside Git, the overview shows source metrics and dependencies.
 
 | On the map | Meaning |
 | --- | --- |
@@ -106,11 +109,21 @@ Click an element to see its stats, commits, hotspots, and dependencies in the si
 (or **Open**) to zoom in. Click a commit to outline everything it touched. `Esc` goes back up.
 
 Use **Find in project** (`/` or `⌘/Ctrl K`) to jump to a component, file, or external system.
-The inspector's **Overview** shows size, active components, and dependencies; **Activity** shows
-who added the lines, commits, and architecture changes for the selected period. The daily chart follows the same period,
-including a separate view of uncommitted changes. The map chooses a horizontal or vertical layout to
-fit the available space, and shows only names when zoomed far out. The workspace is designed for desktop and laptop browsers only, with the
-map and inspector kept side by side.
+The map chooses a horizontal or vertical layout to fit the available space. As you zoom out,
+it prioritizes names and line counts, then shows names alone. The workspace keeps the map and
+inspector side by side in desktop and laptop browsers.
+
+### Review recent work
+
+1. Pick a period. Choose **Uncommitted** to isolate staged, unstaged and untracked source changes.
+2. Select a component or container to narrow the review. The inspector's **Overview** shows size,
+   active components and dependencies.
+3. Open **Changed files**. Each path appears once, ranked by lines added plus lines deleted.
+   The counts include local edits. Filter by part of a path to highlight matches on the map.
+   Select a file to open its treemap and history. **Off map** marks a path absent from the current
+   scan, such as a deleted file.
+4. Open **Activity** to see who added lines, recent commits and architecture changes. Each commit
+   row counts only the files and lines in the selection. Open a commit to see all its source changes.
 
 Press **Compare Git versions** in the live viewer, choose **From** and **To**, and press **Compare**.
 Use a commit hash, tag, branch, or revision such as `HEAD~1`; suggestions include the latest 200

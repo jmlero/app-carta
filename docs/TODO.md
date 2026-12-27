@@ -1,5 +1,14 @@
 # Tasks
 
+## Reviewing recent work
+
+- [x] Rank changed paths by lines touched, filter by path and highlight matching map elements.
+- [x] Scope commit rows to the selection and open files directly from commit details.
+- [x] Keep names and change counts readable on fitted laptop maps.
+- [x] Handle quiet repositories, shorter history windows and directories without Git.
+- [x] Reuse scanned line counts for untracked files and expire old activity on live refresh.
+- [x] Update the developer guidance in `AGENTS.md` and the review workflow in the README.
+
 ## Review: accuracy, speed, and a more visual viewer
 
 - [x] Scan files in parallel, run Git concurrently, and keep only the history caches in use.

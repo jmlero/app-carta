@@ -198,6 +198,68 @@ func TestScanSkipsSymlinkedSources(t *testing.T) {
 	}
 }
 
+func TestQuietRepositoryHasEmptyCommitList(t *testing.T) {
+	root := t.TempDir()
+	git(t, root, "init", "-q", "-b", "main")
+	write(t, root, map[string]string{"app.py": "pass\n"})
+	git(t, root, "add", "-A")
+	gitAt(t, root, "2020-01-01T00:00:00", "commit", "-q", "-m", "initial")
+	m := scanRepo(t, root)
+	if m.Git == nil || m.Git.Head == "" || m.Git.Commits == nil || len(m.Git.Commits) != 0 {
+		t.Fatalf("want Git metadata with commits encoded as [], got %+v", m.Git)
+	}
+}
+
+func TestNewRepositoryKeepsItsBranchBeforeFirstCommit(t *testing.T) {
+	root := t.TempDir()
+	git(t, root, "init", "-q", "-b", "trunk")
+	m := scanRepo(t, root)
+	if m.Git == nil || m.Git.Branch != "trunk" || m.Git.Head != "" {
+		t.Fatalf("want unborn trunk branch, got %+v", m.Git)
+	}
+}
+
+func TestUntrackedSourceLinksAreExcludedFromActivity(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	git(t, root, "init", "-q", "-b", "main")
+	write(t, outside, map[string]string{"other.py": "pass\n"})
+	if err := os.Symlink(filepath.Join(outside, "other.py"), filepath.Join(root, "link.py")); err != nil {
+		t.Skip(err)
+	}
+	write(t, root, map[string]string{"real.py": "x = 1\ny = 2"})
+	m := scanRepo(t, root)
+	if m.Git == nil || len(m.Git.Commits) != 1 {
+		t.Fatalf("want worktree before first commit, got %+v", m.Git)
+	}
+	changes := m.Git.Commits[0].Changes
+	if len(changes) != 1 || changes[0].Path != "real.py" || changes[0].Added != 2 {
+		t.Fatalf("want only real.py, got %+v", changes)
+	}
+}
+
+func TestWorktreeUsesOnlyRegularSourcesAndPreservesDeletions(t *testing.T) {
+	root := t.TempDir()
+	git(t, root, "init", "-q", "-b", "main")
+	write(t, root, map[string]string{"gone.py": "pass\n"})
+	git(t, root, "add", "-A")
+	git(t, root, "commit", "-q", "-m", "initial")
+	git(t, root, "rm", "-q", "gone.py")
+	if err := os.Symlink("missing", filepath.Join(root, "link.py")); err != nil {
+		t.Skip(err)
+	}
+	git(t, root, "add", "link.py")
+	write(t, root, map[string]string{"new.py": "# header\n\npass"})
+	m := scanRepo(t, root)
+	if m.Git == nil || len(m.Git.Commits) == 0 || !m.Git.Commits[0].Worktree {
+		t.Fatalf("want worktree changes, got %+v", m.Git)
+	}
+	changes := m.Git.Commits[0].Changes
+	if len(changes) != 2 || changes[0].Path != "gone.py" || changes[0].Deleted != 1 ||
+		changes[1].Path != "new.py" || changes[1].Added != 3 || m.Totals.LOC != 1 {
+		t.Fatalf("want the deletion and all three physical lines of new.py, got %+v", changes)
+	}
+}
+
 func TestActivityKeepsNonASCIIPaths(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, map[string]string{"año/niño.py": "x = 1\n"})

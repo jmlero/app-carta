@@ -3,6 +3,7 @@
 
 const NS = 'http://www.w3.org/2000/svg';
 const DAY = 864e5;
+const FILE_PAGE = 30;
 const WINDOWS = { now: 0, '1d': 1, '7d': 7, '30d': 30, '90d': 90 };
 const WINDOW_LABEL = { now: 'uncommitted', '1d': 'last 24h', '7d': 'last 7 days', '30d': 'last 30 days', '90d': 'last 90 days' };
 const LANG = { typescript: 'TypeScript', javascript: 'JavaScript', go: 'Go', python: 'Python', svelte: 'Svelte', vue: 'Vue' };
@@ -28,6 +29,7 @@ const state = {
   cycle: null,                   // element keys of the dependency cycle highlighted on the map
   hover: null,                   // node under the pointer
   panelTab: 'overview',
+  fileQuery: '', fileLimit: FILE_PAGE, reviewKeys: null,
   win: WINDOWS[store.get('carta.window')] !== undefined ? store.get('carta.window') : '7d',
   view: { x: 0, y: 0, k: 1 },
   fitKey: null,
@@ -117,30 +119,37 @@ function buildIndex(m) {
   return idx;
 }
 
-const blank = () => ({ added: 0, deleted: 0, newFiles: 0, commits: 0, agentAdded: 0 });
+const blank = () => ({ added: 0, deleted: 0, changedFiles: 0, newFiles: 0, commits: 0, agentAdded: 0 });
 
 function computeActivity() {
   const m = state.model;
-  const commits = m.git ? m.git.commits : [];
-  const since = state.win === 'now' ? Infinity : now() - WINDOWS[state.win] * DAY;
-  const inWin = commits.filter((c) => c.worktree || Date.parse(c.time) >= since);
-  const act = { since, commits: inWin, comp: new Map(), cont: new Map(), file: new Map(), total: blank(), agents: new Map(), live: new Set(), liveFiles: new Set() };
+  const commits = m.git?.commits ?? [];
+  const at = now(), duration = WINDOWS[state.win] * DAY;
+  const since = duration ? at - duration : Infinity;
+  // Even an unchanged model needs a new chart at midnight or when a commit ages out.
+  let expires = duration ? new Date(at).setHours(24, 0, 0, 0) : Infinity;
+  const inWin = commits.filter((c) => {
+    if (c.worktree) return true;
+    const time = Date.parse(c.time);
+    if (!Number.isFinite(time) || time < since) return false;
+    expires = Math.min(expires, time + duration + 1);
+    return true;
+  });
+  const act = { since, expires, commits: inWin, comp: new Map(), cont: new Map(), file: new Map(), total: blank(), agents: new Map(), live: new Set(), liveFiles: new Set() };
   const get = (map, k) => { let d = map.get(k); if (!d) map.set(k, (d = blank())); return d; };
   for (const c of inWin) {
-    if (!c.worktree) act.total.commits++;
     const seen = new Set();
     for (const ch of c.changes) {
       const contId = state.idx.contOf.get(ch.component)?.id || '?';
-      const targets = [get(act.comp, ch.component || '?'), get(act.cont, contId), get(act.file, ch.path), act.total];
-      for (const t of targets) {
+      const file = get(act.file, ch.path);
+      const first = !file.path;
+      if (first) { file.path = ch.path; file.component = ch.component; }
+      for (const t of [get(act.comp, ch.component || '?'), get(act.cont, contId), file, act.total]) {
         t.added += ch.added; t.deleted += ch.deleted;
+        if (first) t.changedFiles++;
         if (ch.new) t.newFiles++;
         if (c.agent) t.agentAdded += ch.added;
-      }
-      if (!c.worktree) {
-        if (!seen.has(ch.component)) { get(act.comp, ch.component || '?').commits++; seen.add(ch.component); }
-        if (!seen.has('c:' + contId)) { get(act.cont, contId).commits++; seen.add('c:' + contId); }
-        get(act.file, ch.path).commits++;
+        if (!c.worktree && !seen.has(t)) { t.commits++; seen.add(t); }
       }
       if (c.agent) act.agents.set(c.agent, (act.agents.get(c.agent) || 0) + ch.added);
       if (c.worktree) { act.live.add(ch.component); act.live.add(contId); act.liveFiles.add(ch.path); }
@@ -186,6 +195,13 @@ function changeMatches(ch, key) {
   if (key.startsWith('file:')) return ch.path === key.slice(5);
   if (state.idx.containers.has(key)) return state.idx.contOf.get(ch.component)?.id === key;
   return ch.component === key;
+}
+
+function changedFiles(key, query = '') {
+  const q = query.trim().toLowerCase();
+  return [...state.act.file.values()]
+    .filter((f) => changeMatches(f, key) && (!q || f.path.toLowerCase().includes(q)))
+    .sort((a, b) => (b.added + b.deleted) - (a.added + a.deleted) || a.path.localeCompare(b.path));
 }
 
 function elementInfo(key) {
@@ -653,14 +669,19 @@ function syncMap() {
   const root = $('#map .view');
   if (!root) return;
   const focus = focusSet(), cycle = state.cycle && new Set(state.cycle);
-  root.classList.toggle('dimmed', !!(focus || cycle));
+  const review = state.panelTab === 'files' ? state.reviewKeys : null;
+  root.classList.toggle('dimmed', !!(focus || cycle || review?.size));
   for (const n of root.querySelectorAll('[data-key]')) {
     const key = n.dataset.key, touched = !!focus?.has(key);
     n.classList.toggle('selected', state.selected === key);
     n.classList.toggle('touched', touched);
-    n.classList.toggle('hl', touched || !!cycle?.has(key));
+    n.classList.toggle('hl', touched || !!cycle?.has(key) || !!review?.has(key));
   }
-  for (const e of root.querySelectorAll('.edge')) e.classList.toggle('hl', !!cycle?.has(e.dataset.from) && cycle.has(e.dataset.to));
+  for (const e of root.querySelectorAll('.edge')) {
+    const { from, to } = e.dataset;
+    e.classList.toggle('hl', !!cycle?.has(from) && cycle.has(to));
+    e.classList.toggle('review-link', !!review?.has(from) && review.has(to));
+  }
   if (state.hover) highlight(state.hover);
 }
 
@@ -668,11 +689,12 @@ function renderGraph(root) {
   const g = buildGraph();
   g.cycles = findCycles(g.nodes, g.edges);
   state.graph = g;
-  $('#map-summary').textContent = `${g.nodes.length} elements · ${g.edges.length} dependencies` +
+  $('#map-summary').textContent = `${g.nodes.length} element${g.nodes.length === 1 ? '' : 's'} · ${g.edges.length} ${g.edges.length === 1 ? 'dependency' : 'dependencies'}` +
     (g.cycles.length ? ` · ${g.cycles.length} cycle${g.cycles.length === 1 ? '' : 's'}` : '');
   if (!g.nodes.length) {
-    text(root, 0, 0, 'No TypeScript, Go or Python sources found.', 'empty-state');
-    return { width: 400, height: 40, key: 'empty' };
+    text(root, 240, 14, 'No supported source files found', 'empty-state', { 'text-anchor': 'middle' });
+    text(root, 240, 40, 'Carta maps Go, Python, TypeScript, JavaScript, Svelte and Vue.', 'empty-state', { 'text-anchor': 'middle' });
+    return { width: 480, height: 54, key: 'empty' };
   }
   const canvas = $('#canvas');
   const L = graphLayout(g.nodes, g.edges, canvas.clientWidth, canvas.clientHeight);
@@ -712,10 +734,13 @@ function renderGraph(root) {
 
 function focusSet() {
   if (!state.focus) return null;
-  const c = state.model.git?.commits.find((x) => x.hash === state.focus);
-  if (!c) return null;
+  const c = state.act.commits.find((x) => x.hash === state.focus);
+  return c ? touchedKeys(c.changes) : null;
+}
+
+function touchedKeys(changes) {
   const s = new Set();
-  for (const ch of c.changes) {
+  for (const ch of changes) {
     s.add('file:' + ch.path);
     if (ch.component) { s.add(ch.component); const ct = state.idx.contOf.get(ch.component); if (ct) s.add(ct.id); }
   }
@@ -766,14 +791,17 @@ function drawNode(parent, n, p, maxAdded) {
     rightEdge = w - 36;
   }
   if (fresh || change === 'removed') {
-    const bw = fresh ? 34 : 62;
-    const b = el('g', { class: 'badge' + (fresh ? '' : ' removed'), transform: `translate(${rightEdge - bw},${top - 12})` }, g);
-    el('rect', { width: bw, height: 16, rx: 8 }, b);
-    text(b, bw / 2, 11.5, fresh ? 'NEW' : 'REMOVED', '', { 'text-anchor': 'middle' });
+    const bw = fresh ? 40 : 74;
+    const b = el('g', { class: 'badge' + (fresh ? '' : ' removed'), transform: `translate(${rightEdge - bw},${top - 13})` }, g);
+    el('rect', { width: bw, height: 18, rx: 9 }, b);
+    text(b, bw / 2, 13, fresh ? 'NEW' : 'REMOVED', '', { 'text-anchor': 'middle' });
     rightEdge -= bw + 6;
   }
   text(g, 16, top, fitText(kind.toUpperCase(), 11, 400, rightEdge - 22), 'kind'); // measured wider to allow for letter spacing
   text(g, 16, top + 22, fitText(name, 15, 650, w - 32), 'name');
+  const meta = n.type === 'external' ? kind : `${compact(n.data.stats.loc)} LOC`;
+  text(g, 16, top + 2, fitText(meta, 15, 400, rightEdge - 22), 'compact-meta');
+  text(g, 16, top + 28, tailText(name, 21, 650, w - 32), 'compact-name');
   text(g, w / 2, h / 2 + (isDb ? 14 : 6), tailText(name, 28, 650, w - 24), 'far-name', { 'text-anchor': 'middle', 'aria-hidden': 'true' });
   text(g, 16, top + 40, fitText(stats, 12, 400, w - 32), 'stats');
 
@@ -787,9 +815,12 @@ function drawNode(parent, n, p, maxAdded) {
       const mx = 16 + tw + 10, mw = w - 16 - mx;
       if (mw > 20) {
         el('rect', { x: mx, y: by - 2, width: mw, height: 4, rx: 2, class: 'track' }, g);
-        el('rect', { x: mx, y: by - 2, width: Math.max(4, mw * share), height: 4, rx: 2, class: 'meter' }, g);
+        if (d.added) {
+          el('rect', { x: mx, y: by - 2, width: Math.max(4, mw * share), height: 4, rx: 2, class: 'meter' }, g);
+          el('rect', { x: 16, y: h - 10, width: Math.max(4, (w - 32) * share), height: 4, rx: 2, class: 'compact-meter' }, g);
+        }
       }
-    } else {
+    } else if (state.model.git || state.comparisonSide) {
       text(g, 16, by + 4, state.comparisonSide ? 'Git version snapshot' : state.act.commits.length ? 'no changes in window' : 'no recent changes', 'quiet');
     }
   }
@@ -810,7 +841,7 @@ function drawNode(parent, n, p, maxAdded) {
 function highlight(key) {
   const root = $('#map .view');
   state.hover = key;
-  if (!root || state.focus || state.cycle) return;
+  if (!root || state.focus || state.cycle || state.panelTab === 'files') return;
   root.querySelectorAll('.hl').forEach((x) => x.classList.remove('hl'));
   if (!key) { root.classList.remove('dimmed'); return; }
   root.classList.add('dimmed');
@@ -842,6 +873,11 @@ function edgeTip(e) {
     (e.isRemoved ? '<div class="bad">Removed between versions</div>' : '');
 }
 
+function fileName(path, comp) {
+  const prefix = comp.path + '/';
+  return path.startsWith(prefix) ? path.slice(prefix.length) : path;
+}
+
 // Code level: the files of one component as a treemap sized by LOC.
 function renderTreemap(root) {
   const comp = state.idx.components.get(state.scope);
@@ -866,7 +902,7 @@ function renderTreemap(root) {
     const w = Math.max(0, r.w - 4), h = Math.max(0, r.h - 4);
     el('rect', { width: w, height: h, rx: 8, class: 'bg' }, g);
     if (d.added) el('rect', { width: w, height: h, rx: 8, class: 'tint', fill: 'var(--heat)', 'fill-opacity': (0.05 + 0.2 * Math.sqrt(d.added / maxAdded)).toFixed(3), 'pointer-events': 'none' }, g);
-    const name = f.path.slice(comp.path ? comp.path.length + 1 : 0);
+    const name = fileName(f.path, comp);
     if (w > 56 && h > 30) {
       text(g, 10, 20, fitText(name, 12.5, 600, w - 20), 'fname');
       if (h > 46) {
@@ -934,7 +970,7 @@ function renderLegend() {
       (state.level === 'component' ? '<span>Blue = modified · tile size = LOC</span>' : '<span><i class="arrow"></i>depends on</span><span><i class="dash"></i>outside this scope</span>');
     return;
   }
-  lg.innerHTML = `<span><i class="meter"></i>Lines added</span><span><i class="dot"></i>Uncommitted</span>` +
+  lg.innerHTML = (state.model.git ? `<span><i class="meter"></i>Lines added</span><span><i class="dot"></i>Uncommitted</span>` : '') +
     (state.level === 'component' ? '<span>tile size = lines of code</span>' : '<span><i class="arrow"></i>depends on</span>' +
       (state.act.baseline ? '<span><i class="arrow new"></i>new dependency</span>' : '') + '<span><i class="dash"></i>outside this scope</span>');
 }
@@ -944,7 +980,9 @@ function renderLegend() {
 function applyView() {
   const vp = $('#map .viewport');
   if (vp) vp.setAttribute('transform', `translate(${state.view.x.toFixed(1)},${state.view.y.toFixed(1)}) scale(${state.view.k.toFixed(4)})`);
-  $('#map').classList.toggle('far', state.view.k < 0.58); // details give way to large names
+  const zoom = state.view.k;
+  $('#map').classList.toggle('compact', zoom >= 0.5 && zoom < 0.84);
+  $('#map').classList.toggle('far', zoom < 0.5);
   $('#zoom-level').textContent = Math.round(state.view.k * 100) + '%';
 }
 
@@ -1037,6 +1075,7 @@ function navigate(level, scope, { select: sel = null, push = true } = {}) {
     if (location.hash !== hash) history.pushState(null, '', hash);
   }
   render();
+  $('#panel').scrollTop = 0;
 }
 
 function drill(key) {
@@ -1096,20 +1135,26 @@ function renderTiles() {
   const m = state.model, a = state.act, t = a.total;
   const comps = m.containers.reduce((s, c) => s + c.components.length, 0);
   const win = WINDOW_LABEL[state.win];
+  const languages = Object.entries(m.totals.languages || {}).sort((a, b) => b[1] - a[1]);
   const tiles = [
-    ['Lines of code', compact(m.totals.loc), m.git ? `<span class="good">+${fmt(t.added)}</span> <span class="bad">−${fmt(t.deleted)}</span> ${esc(win)}` : 'no git history'],
+    ['Lines of code', compact(m.totals.loc), m.git ? `${deltaHTML(t)} ${esc(win)}` : languages.map(([k]) => esc(LANG[k] || k)).join(' · ')],
     ['Components', fmt(comps), (() => {
       const ch = archChanges('system');
       if (ch && (ch.components.length || ch.added.length || ch.removed.length)) {
         return `<span class="good">+${ch.components.length} new</span> · deps <span class="good">+${ch.added.length}</span> <span class="bad">−${ch.removed.length}</span>`;
       }
-      return `${m.containers.length} container${m.containers.length === 1 ? '' : 's'} · ${fmt(m.totals.files)} files`;
+      return `${m.containers.length} container${m.containers.length === 1 ? '' : 's'} · ${fmt(m.totals.files)} file${m.totals.files === 1 ? '' : 's'}`;
     })()],
-    state.win === 'now'
-      ? ['Uncommitted files', m.git ? fmt(a.liveFiles.size) : '—', m.git ? (a.liveFiles.size ? 'In your working tree' : 'Working tree clean') : 'No git history']
-      : ['Commits', m.git ? fmt(t.commits) : '—', m.git ? `${esc(win)} · ${fmt(t.newFiles)} new files` : 'No git history'],
-    ['Agent contribution', t.added ? pct(t.agentAdded, t.added) : '—', t.agentAdded ? [...a.agents.entries()].sort((x, y) => y[1] - x[1]).map(([n]) => esc(n)).join(', ') : (t.added ? 'No detected agent authors' : 'No added lines in period')],
   ];
+  if (m.git) {
+    tiles.push(state.win === 'now'
+      ? ['Uncommitted files', fmt(a.liveFiles.size), a.liveFiles.size ? 'In your working tree' : 'No source changes']
+      : ['Commits', fmt(t.commits), `${esc(win)} · ${fmt(t.newFiles)} new file${t.newFiles === 1 ? '' : 's'}`]);
+    tiles.push(['Agent contribution', t.added ? pct(t.agentAdded, t.added) : '—', t.agentAdded ? [...a.agents.entries()].sort((x, y) => y[1] - x[1]).map(([n]) => esc(n)).join(', ') : (t.added ? 'No detected agent authors' : 'No added lines in period')]);
+  } else {
+    tiles.push(['Test code', pct(m.totals.testLoc, m.totals.loc), `${fmt(m.totals.testLoc)} LOC in tests`]);
+    tiles.push(['Dependencies', fmt(m.relations.length), `${fmt(m.externals.length)} external system${m.externals.length === 1 ? '' : 's'}`]);
+  }
   $('#tiles').innerHTML = tiles.map(([l, v, s]) => `<div class="tile"><div class="label">${l}</div><div class="value">${v}</div><div class="sub">${s}</div></div>`).join('');
 }
 
@@ -1152,7 +1197,7 @@ function renderChart() {
   svg.setAttribute('aria-label', `Daily lines added and deleted, ${WINDOW_LABEL[state.win]}`);
   if (!days.length) { text(svg, 4, H / 2, 'No git history available', 'tick'); return; }
   if (!days.some((d) => d.added || d.deleted)) {
-    text(svg, 4, H / 2, state.win === 'now' ? 'Working tree clean' : 'No line changes in this period', 'tick');
+    text(svg, 4, H / 2, 'No line changes in this period', 'tick');
     return;
   }
   const padL = 34, padR = 4, padT = 6, padB = 16;
@@ -1194,12 +1239,50 @@ function deltaHTML(d) {
   return `<span class="good">+${fmt(d.added)}</span> <span class="bad">−${fmt(d.deleted)}</span>`;
 }
 
-function commitRows(commits, limit = 40) {
+function fileRows(files, limit = files.length) {
+  const max = files.reduce((v, f) => Math.max(v, f.added + f.deleted), 1);
+  return '<ul class="rows file-rows">' + files.slice(0, limit).map((f) => {
+    const split = f.path.lastIndexOf('/') + 1;
+    const exists = state.idx.files.has(f.path);
+    const status = !exists ? 'Off map' : f.new || f.newFiles ? 'New' : '';
+    const local = !state.focus && state.win !== 'now' && state.act.liveFiles.has(f.path);
+    const content = `<span class="t wrap">${esc(f.path.slice(split))}</span><span class="n">${deltaHTML(f)}</span>` +
+      `<span class="m">${esc(f.path.slice(0, split) || './')}</span><span class="n m">${local ? '<span class="livetxt">● Uncommitted</span> ' : ''}${status}</span>` +
+      `<span class="bar"><i style="width:${100 * f.added / max}%"></i><i style="width:${100 * f.deleted / max}%"></i></span>`;
+    return exists
+      ? `<li><button type="button" class="row" data-select="file:${esc(f.path)}" title="${esc(f.path)}">${content}</button></li>`
+      : `<li class="row" title="${esc(f.path)} is no longer on the map">${content}</li>`;
+  }).join('') + '</ul>';
+}
+
+// A file sits in the context of its component. At the top of a single-container
+// project also include paths whose components disappeared from the map.
+function fileScope() {
+  const { idx, selected, level, scope } = state;
+  if (idx.containers.has(selected) || idx.components.has(selected)) return selected;
+  if (level === 'component' || (level === 'container' && idx.containers.size > 1)) return scope;
+  return 'system';
+}
+
+function fileResults() {
+  const files = state.focus ? state.act.commits.find((c) => c.hash === state.focus).changes : changedFiles(fileScope(), state.fileQuery);
+  if (!state.focus) state.reviewKeys = touchedKeys(files);
+  if (!files.length) return '<p class="note" role="status">' + (state.fileQuery.trim() ? 'No matching files.' :
+    state.win === 'now' ? 'No uncommitted source changes here.' : 'No source changes here in this period.') + '</p>';
+  const remaining = files.length - state.fileLimit;
+  const count = `${fmt(files.length)} file${files.length === 1 ? '' : 's'}`;
+  return (state.focus ? '' : `<p class="file-count" role="status">${count} · most lines changed first</p>`) +
+    fileRows(files, state.fileLimit) +
+    (remaining > 0 ? `<button type="button" class="btn" data-more-files>Show more (${fmt(remaining)} remaining)</button>` : '');
+}
+
+function commitRows(commits, key, limit = 40) {
   if (!commits.length) return `<p class="note">No changes ${esc(WINDOW_LABEL[state.win])}.</p>`;
   return '<ul class="rows">' + commits.slice(0, limit).map((c) => {
-    const d = c.changes.reduce((s, ch) => ({ added: s.added + ch.added, deleted: s.deleted + ch.deleted }), { added: 0, deleted: 0 });
+    const changes = c.changes.filter((ch) => changeMatches(ch, key));
+    const d = changes.reduce((s, ch) => ({ added: s.added + ch.added, deleted: s.deleted + ch.deleted }), { added: 0, deleted: 0 });
     const who = c.worktree ? '<span class="chip wt">working tree</span>' : `${esc(c.author)}${c.agent ? `<span class="chip agent">${esc(c.agent)}</span>` : ''}`;
-    return `<li><button type="button" data-commit="${esc(c.hash)}" class="row ${state.focus === c.hash ? 'on' : ''}" title="${esc(c.subject)}"><span class="t">${esc(c.subject)}</span><span class="n">${deltaHTML(d)}</span><span class="m">${who} · ${ago(c.time)}</span><span class="n m">${c.changes.length} file${c.changes.length === 1 ? '' : 's'}</span></button></li>`;
+    return `<li><button type="button" data-commit="${esc(c.hash)}" class="row" title="${esc(c.subject)}"><span class="t">${esc(c.subject)}</span><span class="n">${deltaHTML(d)}</span><span class="m">${who} · ${ago(c.time)}</span><span class="n m">${changes.length} file${changes.length === 1 ? '' : 's'}</span></button></li>`;
   }).join('') + '</ul>' + (commits.length > limit ? `<p class="note">and ${commits.length - limit} more</p>` : '');
 }
 
@@ -1262,12 +1345,27 @@ function linkRows(list) {
 function renderPanel() {
   const p = $('#panel');
   $('#clear-selection').hidden = !state.selected && !state.focus && !state.cycle;
+  const scope = fileScope(), count = deltaOf(scope).changedFiles;
+  $('#file-total').textContent = fmt(count);
   document.querySelectorAll('[data-tab]').forEach((b) => {
     b.setAttribute('aria-selected', String(b.dataset.tab === state.panelTab));
     b.tabIndex = b.dataset.tab === state.panelTab ? 0 : -1;
   });
   p.setAttribute('aria-labelledby', 'tab-' + state.panelTab);
+  if (state.panelTab !== 'files') state.reviewKeys = null;
   if (state.focus) { p.innerHTML = panelCommit(); return; }
+  if (state.panelTab === 'files') {
+    const active = document.activeElement;
+    const caret = active?.id === 'file-filter' && [active.selectionStart, active.selectionEnd];
+    p.innerHTML = `<div class="kicker">Changed files · ${WINDOW_LABEL[state.win]}</div><h2>${esc(elementInfo(scope).name)}</h2>` +
+      (count || state.fileQuery || caret ? `<input type="search" id="file-filter" placeholder="Filter by path…" aria-label="Filter changed files by path" aria-controls="file-results" value="${esc(state.fileQuery)}" autocomplete="off" spellcheck="false">` : '') +
+      `<div id="file-results">${fileResults()}</div>`;
+    if (caret) {
+      $('#file-filter').focus({ preventScroll: true });
+      $('#file-filter').setSelectionRange(...caret);
+    }
+    return;
+  }
   const key = state.selected || (state.level === 'system' ? 'system' : state.scope);
   p.innerHTML = panelElement(key, !state.selected);
 }
@@ -1357,11 +1455,12 @@ function panelElement(key, isScope) {
   }
 
   if (state.model.git) {
-    const commits = state.act.commits.filter((c) => c.changes.some((ch) => changeMatches(ch, key)));
+    const commits = () => state.act.commits.filter((c) => c.changes.some((ch) => changeMatches(ch, key)));
     const agentShare = d.agentAdded ? ` · ${pct(d.agentAdded, d.added)} by agents` : '';
     h += `<h3>Changes · ${esc(win)}</h3><p class="lede" style="margin:0 0 6px">${deltaHTML(d)} lines · ${fmt(d.commits)} commit${d.commits === 1 ? '' : 's'}${d.newFiles ? ` · ${fmt(d.newFiles)} new file${d.newFiles === 1 ? '' : 's'}` : ''}${agentShare}</p>`;
     if (state.panelTab === 'activity') {
-      h += authorRows(commits, key) + `<h3>${info.type === 'file' ? 'Commits' : 'Recent commits'}</h3>` + commitRows(commits);
+      const recent = commits();
+      h += authorRows(recent, key) + `<h3>${info.type === 'file' ? 'Commits' : 'Recent commits'}</h3>` + commitRows(recent, key);
       if (info.type !== 'file') h += archHTML(key);
       return h;
     }
@@ -1375,20 +1474,20 @@ function panelElement(key, isScope) {
         })));
       }
     }
-    if (info.type === 'file') h += `<h3>Recent commits</h3>` + commitRows(commits, 5);
+    if (info.type === 'file') h += `<h3>Recent commits</h3>` + commitRows(commits(), key, 5);
   }
   if (state.panelTab === 'activity') return h + '<p class="note">No git history available for this repository.</p>';
 
   if (isScope && state.level !== 'component') h += cycleRows();
-  if (info.type === 'system') {
+  if (info.type === 'system' && state.model.containers.length) {
     h += `<h3>Containers</h3>` + barRows(state.model.containers.map((c) => ({ key: c.id, name: c.name, value: c.stats.loc, right: compact(c.stats.loc) + ' LOC', meta: esc(c.technology) })));
   }
   if (info.type === 'container') {
-    h += `<details><summary>All ${info.data.components.length} components</summary>` + barRows([...info.data.components].sort((a, b) => b.stats.loc - a.stats.loc).map((c) => ({ key: c.id, name: c.name, value: c.stats.loc, right: compact(c.stats.loc) + ' LOC' }))) + '</details>';
+    h += `<details><summary>Components (${info.data.components.length})</summary>` + barRows([...info.data.components].sort((a, b) => b.stats.loc - a.stats.loc).map((c) => ({ key: c.id, name: c.name, value: c.stats.loc, right: compact(c.stats.loc) + ' LOC' }))) + '</details>';
   }
   if (info.type === 'component') {
     const fl = [...info.data.files].sort((a, b) => b.loc - a.loc).slice(0, 15);
-    h += `<h3>Largest files</h3>` + barRows(fl.map((f) => ({ key: 'file:' + f.path, name: f.path.slice(info.data.path ? info.data.path.length + 1 : 0), value: f.loc, right: fmt(f.loc) })));
+    h += `<h3>Largest files</h3>` + barRows(fl.map((f) => ({ key: 'file:' + f.path, name: fileName(f.path, info.data), value: f.loc, right: fmt(f.loc) })));
   }
   if (info.type === 'container' || info.type === 'component') {
     const rel = relationsOf(key);
@@ -1404,42 +1503,68 @@ function panelElement(key, isScope) {
 }
 
 function panelCommit() {
-  const c = state.model.git.commits.find((x) => x.hash === state.focus);
+  const c = state.act.commits.find((x) => x.hash === state.focus);
   if (!c) return '';
-  const d = c.changes.reduce((s, ch) => ({ added: s.added + ch.added, deleted: s.deleted + ch.deleted }), { added: 0, deleted: 0 });
-  const comps = new Set(c.changes.map((ch) => ch.component).filter(Boolean));
+  const d = blank(), comps = new Map();
+  for (const ch of c.changes) {
+    d.added += ch.added; d.deleted += ch.deleted;
+    if (!ch.component) continue;
+    const cd = comps.get(ch.component) || blank();
+    cd.added += ch.added; cd.deleted += ch.deleted;
+    comps.set(ch.component, cd);
+  }
   let h = `<div class="kicker">${c.worktree ? 'Uncommitted changes' : 'Commit ' + esc(c.hash.slice(0, 7))}</div><h2>${esc(c.subject)}</h2>`;
   h += `<div class="tech">${c.worktree ? 'working tree' : esc(c.author)}${c.agent ? `<span class="chip agent">${esc(c.agent)}</span>` : ''} · ${ago(c.time)}</div>`;
   h += `<p class="lede">${deltaHTML(d)} lines in ${c.changes.length} file${c.changes.length === 1 ? '' : 's'} across ${comps.size} component${comps.size === 1 ? '' : 's'}. Touched elements are outlined on the map.</p>`;
   h += `<div class="actions"><button type="button" class="btn" data-clear>Clear highlight</button></div>`;
-  h += `<h3>Components</h3>` + barRows([...comps].map((id) => {
-    const cd = c.changes.filter((ch) => ch.component === id).reduce((s, ch) => ({ added: s.added + ch.added, deleted: s.deleted + ch.deleted }), { added: 0, deleted: 0 });
+  if (comps.size) h += `<h3>Components</h3>` + barRows([...comps].map(([id, cd]) => {
     return { key: id, name: elementInfo(id)?.name || id, value: cd.added + cd.deleted, right: deltaHTML(cd), meta: esc(state.idx.contOf.get(id)?.name || '') };
   }).sort((a, b) => b.value - a.value));
-  h += `<h3>Files</h3><ul class="commit-files">${c.changes.map((ch) => `<li><span>${esc(ch.path)}${ch.new ? ' <span class="chip">new</span>' : ''}</span><span>${deltaHTML(ch)}</span></li>`).join('')}</ul>`;
+  h += `<h3>Files</h3><div id="file-results">${fileResults()}</div>`;
   return h;
 }
 
 function setupPanel() {
-  document.querySelectorAll('[data-tab]').forEach((b) => {
-    b.onclick = () => { state.panelTab = b.dataset.tab; state.focus = null; renderSelection(); };
+  const tabs = [...document.querySelectorAll('[data-tab]')];
+  tabs.forEach((b, i) => {
+    b.onclick = () => {
+      state.panelTab = b.dataset.tab;
+      state.focus = null; state.cycle = null;
+      state.fileQuery = ''; state.fileLimit = FILE_PAGE;
+      renderSelection();
+    };
     b.onkeydown = (e) => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
       e.preventDefault();
-      const next = e.key === 'Home' ? 'overview' : e.key === 'End' ? 'activity' : b.dataset.tab === 'overview' ? 'activity' : 'overview';
-      $('#tab-' + next).click();
-      $('#tab-' + next).focus();
+      const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+      tabs[next].click();
+      tabs[next].focus();
     };
   });
   $('#clear-selection').onclick = clearSelection;
+  $('#panel').addEventListener('input', (e) => {
+    if (e.target.id !== 'file-filter') return;
+    state.fileQuery = e.target.value; state.fileLimit = FILE_PAGE;
+    $('#file-results').innerHTML = fileResults();
+    syncMap();
+  });
   $('#panel').addEventListener('click', (e) => {
+    if (e.target.closest('[data-more-files]')) {
+      const shown = state.fileLimit;
+      state.fileLimit += FILE_PAGE;
+      $('#file-results').innerHTML = fileResults();
+      const first = $('#file-results').querySelectorAll('li')[shown];
+      if (first) { first.tabIndex = -1; (first.querySelector('button') || first).focus(); }
+      return;
+    }
     const t = e.target.closest('[data-select],[data-open],[data-commit],[data-cycle],[data-clear]');
     if (!t) return;
     if (t.dataset.open) drill(t.dataset.open);
-    else if (t.dataset.commit) { state.panelTab = 'activity'; state.focus = state.focus === t.dataset.commit ? null : t.dataset.commit; state.cycle = null; renderSelection(); }
+    else if (t.dataset.commit) { state.panelTab = 'activity'; state.fileLimit = FILE_PAGE; state.focus = t.dataset.commit; state.cycle = null; renderSelection(); }
     else if (t.dataset.cycle) { const c = state.graph.cycles[t.dataset.cycle]; state.cycle = state.cycle === c ? null : c; renderSelection(); }
     else if (t.hasAttribute('data-clear')) { state.focus = null; renderSelection(); }
     else if (t.dataset.select) { state.focus = null; const k = t.dataset.select; state.selected = null; select(k); }
+    if (e.detail === 0) $('#panel').focus({ preventScroll: true });
   });
 }
 
@@ -1622,9 +1747,10 @@ function renderComparison() {
   const live = state.liveModel || state.model;
   $('#comparison').hidden = $('#compare-toggle').hidden = !!window.CARTA_MODEL || !live.git?.head;
   $('#compare-live').hidden = !state.comparisonSide;
-  $('.period').hidden = !!state.comparisonSide;
+  $('.period').hidden = !!state.comparisonSide || !live.git;
   $('.overview').hidden = !!state.comparisonSide;
-  $('.panel-tabs').hidden = !!state.comparisonSide;
+  $('.chart-card').hidden = !live.git;
+  $('.panel-tabs').hidden = !!state.comparisonSide || !live.git;
   document.querySelectorAll('[data-compare-view]').forEach((b) => {
     b.setAttribute('aria-pressed', String(b.dataset.compareView === state.comparisonSide));
   });
@@ -1752,7 +1878,7 @@ function renderTop() {
   $('#repo-name').textContent = m.system.name;
   const revision = state.comparisonSide ? state.comparison[state.comparisonSide].revision : null;
   $('#repo-head').textContent = revision ? `${state.comparisonSide === 'from' ? 'From' : 'To'} · ${revision.hash.slice(0, 7)}` : m.git ? m.git.branch || 'Detached HEAD' : '';
-  $('#repo-head').title = revision ? `${revision.ref} · ${revision.subject}` : m.git ? `Revision ${m.git.head}` : '';
+  $('#repo-head').title = revision ? `${revision.ref} · ${revision.subject}` : m.git?.head ? `Revision ${m.git.head}` : m.git ? 'No commits yet' : '';
   document.querySelectorAll('#window button').forEach((b) => {
     b.setAttribute('aria-checked', String(b.dataset.w === state.win));
     b.tabIndex = b.dataset.w === state.win ? 0 : -1;
@@ -1763,6 +1889,7 @@ function render() {
   if (!state.model) return;
   hideTip();
   state.act = computeActivity();
+  if (state.focus && !state.act.commits.some((c) => c.hash === state.focus)) state.focus = null;
   renderTop();
   renderComparison();
   renderTiles();
@@ -1770,6 +1897,7 @@ function render() {
   renderCrumbs();
   renderMap();
   renderPanel();
+  if (state.panelTab === 'files') syncMap();
 }
 
 // renderSelection updates what depends on the selection, leaving the map in place.
@@ -1782,6 +1910,13 @@ function renderSelection() {
 
 function setModel(m) {
   state.model = m;
+  if (!m.git) state.panelTab = 'overview';
+  else {
+    // --days can be shorter than the saved period. Allow for DST and scan time.
+    const days = Math.max(0, Math.round((Date.parse(m.generatedAt) - Date.parse(m.git.since)) / DAY));
+    if (WINDOWS[state.win] > days) state.win = Object.keys(WINDOWS).filter((w) => WINDOWS[w] <= days).at(-1);
+    document.querySelectorAll('#window button').forEach((b) => { b.hidden = WINDOWS[b.dataset.w] > days; });
+  }
   state.cycle = null;
   state.idx = buildIndex(m);
   $('#search-open').disabled = false;
@@ -1789,7 +1924,6 @@ function setModel(m) {
   const [level, scope] = fromHash();
   if (!state.initialized || !stillValid()) { state.level = level; state.scope = scope; state.initialized = true; }
   if (state.selected && !elementInfo(state.selected)) state.selected = null;
-  if (state.focus && !m.git?.commits.some((c) => c.hash === state.focus)) state.focus = null;
   render();
 }
 
@@ -1814,6 +1948,8 @@ async function poll() {
       state.liveModel = model;
       if (!state.comparisonSide) setModel(state.liveModel);
       state.etag = res.headers.get('ETag');
+    } else if (!state.comparisonSide && now() >= state.act?.expires) {
+      render();
     }
     $('#live').hidden = false;
     $('#live').textContent = state.comparisonSide ? 'Git snapshot' : 'Live';
@@ -1846,6 +1982,7 @@ function clearProject() {
   state.comparison = null; state.comparisonDiff = null; state.comparisonSide = null;
   state.comparisonLoading = false; state.comparisonLimits = {};
   state.selected = null; state.focus = null; state.panelTab = 'overview';
+  state.fileQuery = ''; state.fileLimit = FILE_PAGE; state.reviewKeys = null;
   state.level = 'system'; state.scope = null; state.initialized = false; state.fitKey = null; state.etag = null;
   state.view = { x: 0, y: 0, k: 1 };
   if ($('#search-dialog').open) $('#search-dialog').close();
@@ -1923,11 +2060,16 @@ function setupTop() {
   $('#project-select').onchange = () => switchProject($('#project-select').value);
   $('.skip-link').onclick = (e) => { e.preventDefault(); $('#workspace').focus(); };
   document.querySelectorAll('#window button').forEach((b) => {
-    b.onclick = () => { state.win = b.dataset.w; store.set('carta.window', state.win); render(); };
+    b.onclick = () => {
+      state.win = b.dataset.w; store.set('carta.window', state.win);
+      state.fileLimit = FILE_PAGE;
+      render();
+      $('#panel').scrollTop = 0;
+    };
     b.onkeydown = (e) => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
       e.preventDefault();
-      const buttons = [...document.querySelectorAll('#window button')], i = buttons.indexOf(b);
+      const buttons = [...document.querySelectorAll('#window button:not([hidden])')], i = buttons.indexOf(b);
       const next = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length;
       buttons[next].click(); buttons[next].focus();
     };

@@ -167,6 +167,7 @@ h1 { font-size: 22px; font-weight: 650; letter-spacing: -.045em; line-height: 1.
 /* Summary: one consistent baseline, with the time period applied throughout. */
 .overview { flex-shrink: 0; display: grid; grid-template-columns: minmax(0, 1fr) 316px; gap: 12px 16px; margin: 0 28px 12px; }
 .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 9px 0; }
+.overview:has(.chart-card[hidden]) .tiles { grid-column: 1 / -1; }
 .tile { min-width: 0; padding: 0 20px; }
 .tile + .tile { border-left: 1px solid var(--border); }
 .tile .label { font-size: 11px; color: var(--ink-2); }
@@ -245,6 +246,14 @@ h1 { font-size: 22px; font-weight: 650; letter-spacing: -.045em; line-height: 1.
 .node .kind { fill: var(--muted); font-size: 10.5px; letter-spacing: 0.04em; text-transform: uppercase; }
 .node .name { fill: var(--ink); font-size: 15px; font-weight: 650; }
 .node .stats { fill: var(--ink-2); font-size: 12px; }
+.node .compact-name { display: none; fill: var(--ink); font-size: 21px; font-weight: 650; }
+.node .compact-meta { display: none; fill: var(--ink-2); font-size: 15px; }
+.node .compact-meter { display: none; fill: var(--heat); }
+#map.compact :is(.compact-name, .compact-meta, .compact-meter) { display: inline; }
+#map.compact :is(.kind, .name, .stats, .track, .meter, .quiet) { display: none; }
+#map.compact .delta { font-size: 17px; transform: translateY(-10px); }
+#map.compact .boundary .bname { font-size: 18px; }
+#map.compact .boundary .bkind { font-size: 15px; }
 .node .far-name { display: none; fill: var(--ink); font-size: 28px; font-weight: 650; }
 #map.far .far-name { display: inline; }
 #map.far :is(.kind, .name, .stats, .quiet, .delta, .icon) { display: none; }
@@ -256,7 +265,7 @@ h1 { font-size: 22px; font-weight: 650; letter-spacing: -.045em; line-height: 1.
 .node .quiet { fill: var(--muted); font-size: 11.5px; }
 .node .icon { stroke: var(--muted); fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .node .badge rect { fill: var(--heat); }
-.node .badge text { fill: var(--on-heat); font-size: 9.5px; font-weight: 700; letter-spacing: 0.06em; }
+.node .badge text { fill: var(--on-heat); font-size: 11px; font-weight: 700; letter-spacing: 0.06em; }
 .node.version-added .box, .tile-file.version-added rect.bg { stroke: var(--good); stroke-width: 2; }
 .node.version-removed .box, .tile-file.version-removed rect.bg { stroke: var(--bad); stroke-width: 2; }
 .tile-file.version-modified rect.bg { stroke: var(--heat); stroke-width: 2; }
@@ -267,7 +276,7 @@ h1 { font-size: 22px; font-weight: 650; letter-spacing: -.045em; line-height: 1.
 .node:focus-visible .box, .node:hover .box { stroke: var(--heat); }
 .node.selected .box { stroke: var(--heat); stroke-width: 2; }
 .node.touched .box { stroke: var(--live); stroke-width: 2; }
-.dimmed .node:not(.hl), .dimmed .edge:not(.hl) { opacity: 0.22; }
+.dimmed .node:not(.hl), .dimmed .edge:not(.hl, .review-link) { opacity: 0.22; }
 .dimmed .tile-file:not(.hl) { opacity: 0.35; }
 .edge path.line { fill: none; stroke: var(--axis); stroke-width: 1.5; }
 .edge.hl path.line, .edge:hover path.line { stroke: var(--heat); }
@@ -299,9 +308,12 @@ h1 { font-size: 22px; font-weight: 650; letter-spacing: -.045em; line-height: 1.
 .inspector { overflow: hidden; }
 .inspector-heading { padding: 7px 18px; }
 .inspector-heading .icon-btn { width: 26px; height: 26px; padding: 0; font-size: 18px; line-height: 1; }
-.panel-tabs { flex-shrink: 0; display: flex; gap: 22px; padding: 0 18px; border-bottom: 1px solid var(--border); }
+.panel-tabs { flex-shrink: 0; display: flex; justify-content: space-between; gap: 8px; padding: 0 18px; border-bottom: 1px solid var(--border); }
 .panel-tabs button { border: 0; border-bottom: 2px solid transparent; padding: 10px 0; background: none; font-size: 12px; color: var(--muted); }
 .panel-tabs button[aria-selected="true"] { color: var(--heat); font-weight: 600; border-bottom-color: var(--heat); }
+#file-total { border-radius: 6px; padding: 2px 5px; background: var(--heat-track); color: var(--heat); font-size: 10px; font-variant-numeric: tabular-nums; }
+#file-filter { width: 100%; margin-top: 10px; padding: 8px 10px; font-size: 12px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); }
+.file-count { font-size: 11px; color: var(--muted); margin: 12px 0 4px; }
 .panel { flex: 1; min-height: 0; padding: 20px 18px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--axis) transparent; }
 .panel h2 { font-size: 19px; font-weight: 600; margin: 4px 0; letter-spacing: -.025em; overflow-wrap: anywhere; }
 .panel h3, .panel details > summary { font-size: 11px; color: var(--ink-2); margin: 24px 0 10px; font-weight: 600; }
@@ -334,9 +346,10 @@ h1 { font-size: 22px; font-weight: 650; letter-spacing: -.045em; line-height: 1.
 .tags span { font: 10px var(--mono); padding: 5px 7px; border-radius: 4px; background: var(--page); color: var(--ink-2); overflow-wrap: anywhere; max-width: 100%; }
 .note { color: var(--muted); font-size: 12px; line-height: 1.65; margin: 8px 0; }
 .panel details > summary { cursor: pointer; }
-.commit-files { margin: 4px 0 0; padding: 0; list-style: none; font: 10px var(--mono); }
-.commit-files li { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; color: var(--ink-2); }
-.commit-files li span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-rows .t { font-weight: 550; }
+.file-rows .bar { display: flex; background: var(--grid); }
+.file-rows .bar i { background: var(--good); }
+.file-rows .bar i + i { background: var(--bad); }
 
 /* Search stays entirely local, including in the standalone export. */
 dialog { width: min(560px, calc(100% - 32px)); max-height: min(660px, calc(100dvh - 64px)); padding: 0; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--card); color: var(--ink); box-shadow: var(--shadow); }

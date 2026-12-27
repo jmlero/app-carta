@@ -90,7 +90,11 @@
   </section>
   <aside class="inspector" aria-label="Project inspector">
     <div class="inspector-heading"><h2>Inspector</h2><button type="button" id="clear-selection" class="icon-btn" aria-label="Clear selection" title="Clear selection" hidden>×</button></div>
-    <div class="panel-tabs" role="tablist" aria-label="Inspector view"><button type="button" id="tab-overview" role="tab" aria-selected="true" aria-controls="panel" data-tab="overview">Overview</button><button type="button" id="tab-activity" role="tab" aria-selected="false" aria-controls="panel" tabindex="-1" data-tab="activity">Activity</button></div>
+    <div class="panel-tabs" role="tablist" aria-label="Inspector view">
+      <button type="button" id="tab-overview" role="tab" aria-selected="true" aria-controls="panel" data-tab="overview">Overview</button>
+      <button type="button" id="tab-activity" role="tab" aria-selected="false" aria-controls="panel" tabindex="-1" data-tab="activity">Activity</button>
+      <button type="button" id="tab-files" role="tab" aria-selected="false" aria-controls="panel" tabindex="-1" data-tab="files">Changed files <span id="file-total"></span></button>
+    </div>
     <div class="panel" id="panel" role="tabpanel" aria-labelledby="tab-overview" tabindex="0"></div>
   </aside>
 </main>

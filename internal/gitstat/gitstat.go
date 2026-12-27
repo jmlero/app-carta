@@ -3,11 +3,9 @@
 package gitstat
 
 import (
-	"bytes"
 	"fmt"
-	"os"
 	"os/exec"
-	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,24 +24,30 @@ type Collector struct {
 	commits []model.Commit
 }
 
+// Source looks up a scanned regular file without reading its contents again.
+type Source func(path string) (lines int, modified time.Time, ok bool)
+
 // Collect returns branch, head and commits of the last `days` days, newest
 // first, with uncommitted changes as a leading worktree pseudo-commit.
 // keep filters which files count; agent detects coding agents.
-func (c *Collector) Collect(root string, days int, keep func(string) bool, agent func(...string) string) (*model.Git, error) {
-	g := &model.Git{Since: time.Now().AddDate(0, 0, -days)}
+func (c *Collector) Collect(root string, days int, keep func(string) bool, agent func(...string) string, source Source) (*model.Git, error) {
+	g := &model.Git{Since: time.Now().AddDate(0, 0, -days), Commits: []model.Commit{}}
 	concurrently(func() {
 		head, _ := git(root, "rev-parse", "--short", "HEAD")
 		g.Head = strings.TrimSpace(head)
 	}, func() {
-		branch, _ := git(root, "rev-parse", "--abbrev-ref", "HEAD")
+		branch, _ := git(root, "symbolic-ref", "--short", "-q", "HEAD")
 		g.Branch = strings.TrimSpace(branch)
 	})
+	if g.Branch == "" && g.Head != "" {
+		g.Branch = "HEAD" // detached
+	}
 
 	var wt *model.Commit
 	var commits []model.Commit
 	var err error
 	concurrently(func() {
-		wt = worktree(root, g.Head != "", keep)
+		wt = worktree(root, g.Head != "", keep, source)
 	}, func() {
 		commits, err = c.history(root, g.Head, days, g.Since, keep, agent)
 	})
@@ -70,6 +74,12 @@ func (c *Collector) history(root, head string, days int, since time.Time, keep f
 			return nil, err
 		}
 		c.key, c.commits = key, commits
+	}
+	// HEAD can stay fixed for weeks. Keep earlier readers' slices intact
+	// and only copy the cache when a commit actually drops out.
+	expired := func(commit model.Commit) bool { return commit.Time.Before(since) }
+	if slices.ContainsFunc(c.commits, expired) {
+		c.commits = slices.DeleteFunc(slices.Clone(c.commits), expired)
 	}
 	return c.commits, nil
 }
@@ -161,8 +171,8 @@ func renamedPath(p string) string {
 }
 
 // worktree summarises uncommitted changes (staged, unstaged, untracked).
-func worktree(root string, hasHead bool, keep func(string) bool) *model.Commit {
-	c := &model.Commit{Hash: "worktree", Time: time.Now(), Subject: "Uncommitted changes", Worktree: true}
+func worktree(root string, hasHead bool, keep func(string) bool, source Source) *model.Commit {
+	c := &model.Commit{Hash: "worktree", Subject: "Uncommitted changes", Worktree: true}
 	var diff, staged, untracked string
 	if hasHead {
 		concurrently(func() {
@@ -187,42 +197,38 @@ func worktree(root string, hasHead bool, keep func(string) bool) *model.Commit {
 		}
 		add, _ := strconv.Atoi(parts[0])
 		del, _ := strconv.Atoi(parts[1])
-		if p := renamedPath(parts[2]); keep(p) {
-			c.Changes = append(c.Changes, model.Change{Path: p, Added: add, Deleted: del, New: added[p]})
+		p := renamedPath(parts[2])
+		if !keep(p) {
+			continue
 		}
+		_, modified, ok := source(p)
+		if !ok && added[p] {
+			continue // skip staged links, but keep deletions of tracked sources
+		}
+		if modified.After(c.Time) {
+			c.Time = modified
+		}
+		c.Changes = append(c.Changes, model.Change{Path: p, Added: add, Deleted: del, New: added[p]})
 	}
 	for p := range strings.SplitSeq(untracked, "\x00") {
 		if p == "" || !keep(p) {
 			continue
 		}
-		c.Changes = append(c.Changes, model.Change{Path: p, Added: lineCount(root, p), New: true})
+		lines, modified, ok := source(p)
+		if !ok {
+			continue
+		}
+		if modified.After(c.Time) {
+			c.Time = modified
+		}
+		c.Changes = append(c.Changes, model.Change{Path: p, Added: lines, New: true})
 	}
 	if len(c.Changes) == 0 {
 		return nil
-	}
-	// Date the worktree by its most recently touched file, so it is stable
-	// between scans and says when work last happened.
-	c.Time = time.Time{}
-	for _, ch := range c.Changes {
-		if st, err := os.Stat(filepath.Join(root, ch.Path)); err == nil && st.ModTime().After(c.Time) {
-			c.Time = st.ModTime()
-		}
 	}
 	if c.Time.IsZero() {
 		c.Time = time.Now()
 	}
 	c.Time = c.Time.Truncate(time.Second)
 	return c
-}
-
-func lineCount(root, p string) int {
-	src, err := os.ReadFile(filepath.Join(root, p))
-	if err != nil || len(src) == 0 {
-		return 0
-	}
-	n := bytes.Count(src, []byte("\n"))
-	if src[len(src)-1] != '\n' {
-		n++
-	}
-	return n
 }

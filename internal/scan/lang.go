@@ -65,18 +65,19 @@ func isTest(p, lang string) bool {
 
 var cBlockEnd, htmlBlockEnd = []byte("*/"), []byte("-->")
 
-// countLOC counts non-blank lines that are not pure comments.
-func countLOC(src []byte, lang string) int {
-	n := 0
+// countLOC counts code (excluding blanks and comments) and the physical
+// lines Git would report for an untracked file.
+func countLOC(src []byte, lang string) (code, lines int) {
 	var blockEnd []byte // closing marker of the block comment being skipped
 	for raw := range bytes.Lines(src) {
+		lines++
 		line := bytes.TrimSpace(raw)
 		if len(line) == 0 {
 			continue
 		}
 		if lang == langPy {
 			if line[0] != '#' {
-				n++
+				code++
 			}
 			continue
 		}
@@ -84,7 +85,7 @@ func countLOC(src []byte, lang string) int {
 			if _, rest, ok := bytes.Cut(line, blockEnd); ok {
 				blockEnd = nil
 				if len(bytes.TrimSpace(rest)) > 0 {
-					n++
+					code++
 				}
 			}
 			continue
@@ -104,9 +105,9 @@ func countLOC(src []byte, lang string) int {
 			}
 			continue
 		}
-		n++
+		code++
 	}
-	return n
+	return code, lines
 }
 
 // goImports returns the package name and import paths of a Go file.

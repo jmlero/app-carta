@@ -39,12 +39,12 @@ func TestIsTest(t *testing.T) {
 
 func TestCountLOC(t *testing.T) {
 	goSrc := "package a\n\n// comment\n/* block\n still */\nfunc f() {} /* trailing */\n\n"
-	if n := countLOC([]byte(goSrc), langGo); n != 2 {
-		t.Errorf("go LOC = %d, want 2", n)
+	if n, lines := countLOC([]byte(goSrc), langGo); n != 2 || lines != 7 {
+		t.Errorf("go counts = %d LOC, %d lines, want 2 and 7", n, lines)
 	}
 	pySrc := "# header\nimport os\n\n\ndef f():\n    return 1  # inline\n"
-	if n := countLOC([]byte(pySrc), langPy); n != 3 {
-		t.Errorf("python LOC = %d, want 3", n)
+	if n, lines := countLOC([]byte(pySrc), langPy); n != 3 || lines != 6 {
+		t.Errorf("python counts = %d LOC, %d lines, want 3 and 6", n, lines)
 	}
 }
 

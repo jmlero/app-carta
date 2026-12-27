@@ -22,6 +22,7 @@ type fileInfo struct {
 	Path      string
 	Lang      string
 	LOC       int
+	Lines     int
 	Test      bool
 	GoPkg     string
 	Imports   []string
@@ -79,18 +80,27 @@ func (s *Scanner) Scan() (*model.Model, error) {
 		return nil, err
 	}
 
-	// Git history is independent of the files on disk.
+	// Run Git concurrently. Only the worktree metadata needs the file cache.
 	var git *model.Git
 	var wg sync.WaitGroup
+	loaded := make(chan struct{})
 	if inGit {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			keep := func(p string) bool { return languageOf(p) != "" && !ignored(p) }
-			git, _ = s.git.Collect(s.Root, s.Days, keep, DetectAgent)
+			source := func(p string) (int, time.Time, bool) {
+				<-loaded
+				if e := s.cache[p]; e != nil {
+					return e.info.Lines, e.mod, true
+				}
+				return 0, time.Time{}, false
+			}
+			git, _ = s.git.Collect(s.Root, s.Days, keep, DetectAgent, source)
 		}()
 	}
 	paths, infos := s.load(paths)
+	close(loaded)
 	read := func(p string) []byte {
 		src, _ := os.ReadFile(filepath.Join(s.Root, p))
 		return src
@@ -261,7 +271,8 @@ func owner(conts []*container, p string) *container {
 }
 
 func analyzeSrc(p, lang string, src []byte) fileInfo {
-	fi := fileInfo{Path: p, Lang: lang, Test: isTest(p, lang), LOC: countLOC(src, lang)}
+	fi := fileInfo{Path: p, Lang: lang, Test: isTest(p, lang)}
+	fi.LOC, fi.Lines = countLOC(src, lang)
 	switch lang {
 	case langGo:
 		fi.GoPkg, fi.Imports = goImports(src)
